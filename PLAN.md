@@ -1,6 +1,6 @@
 # Taog — Unified Storage Intelligence, Search, Deduplication & Self-Healing Engine
 
-> **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Gitea mirror `http://192.168.88.102:3000/jerrytunin/taog`)
+> **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo $F ($S))
 > **Ports:** Backend API/SSE/MCP `:8115` · Next.js Studio UI `:8116`
 
 ## 1. Overview
@@ -43,7 +43,7 @@ A from-scratch, open-source, self-hosted platform built in **Go** (native high-c
 - [ ] **Bit-Rot Self-Healing:** Detects simulated silent byte corruption (`mtime`/`size` preserved, bytes altered) and restores the corrupted file from a healthy duplicate copy.
 - [ ] **File Health & Perceptual Media:** Flags corrupted media/archives, mismatched file extensions, and resized/re-encoded image/video duplicates with WebP thumbnail/filmstrip previews.
 - [ ] **Historical Growth Diff & Tiering:** Computes directory size diffs between scan snapshots and classifies storage into Hot/Warm/Cold/Frozen tiers.
-- [x] **Internal Gitea Bootstrap + GitHub Remote Ready:** Repository bootstrapped at `/home/jerry/taog`, mirrored to Gitea (`192.168.88.102:3000/jerrytunin/taog`), remote configured for `github.com/jerrytunin/taog`.
+- [x] **GitHub Live + Forgejo Remote Configured:** Repository live at github.com/jerrytunin/taog; secondary remote orgejo = $S.
 
 ---
 
@@ -97,13 +97,13 @@ taog/
 
 | Task ID | Name | Agent | Skills | Priority | Dependencies | Status | INPUT → OUTPUT → VERIFY |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **T1** | **GitHub + Gitea Repository Bootstrap** | `devops-engineer` | `gitea-workflow`, `bash-linux` | **P0** | None | **Done (Gitea)** | **IN:** Final project name (`taog`) & GitHub owner (`jerrytunin`) → **OUT:** `/home/jerry/taog` + Gitea mirror (`192.168.88.102:3000/jerrytunin/taog`) + GitHub remote → **VERIFY:** `git remote -v` & initial commit pushed |
+| **T1** | **GitHub + Forgejo Repository Bootstrap** | `devops-engineer` | `gitea-workflow`, `bash-linux` | **P0** | None | **Done (GitHub live, Forgejo remote configured)** | **IN:** Final project name (`taog`) & GitHub owner (`jerrytunin`) → **OUT:** GitHub repo + Forgejo remote ($S) → **VERIFY:** `git remote -v` & initial commit pushed |
 | **T2** | **SQLite WAL + FTS5 + Snapshot & Integrity Schema** | `database-architect` | `database-design`, `clean-code` | **P0** | T1 | **Done (Core)** | **IN:** Schema for `sources`, `files`, `files_fts`, `dir_merkle`, `snapshots`, `tags`, `protected_paths`, `bitrot_events` → **OUT:** `backend/internal/db/` + REST/SSE/MCP base → **VERIFY:** `go test ./internal/db/... ./internal/api/...` passes |
-| **T3** | **Incremental Walker, Magic-Byte Sniffer, OCR/Subtitle Extractor & Filmstrip Generator** | `backend-specialist` | `clean-code`, `performance-profiling` | **P1** | T2 | Pending | **IN:** Mount roots → **OUT:** `backend/internal/scanner/` → **VERIFY:** `go test ./internal/scanner/...` passes |
+| **T3** | **Incremental Walker, Magic-Byte Sniffer, OCR/Subtitle Extractor & Filmstrip Generator** | `backend-specialist` | `clean-code`, `performance-profiling` | **P1** | T2 | **Done** | **IN:** Mount roots → **OUT:** `backend/internal/scanner/` → **VERIFY:** `go test ./internal/scanner/...` passes |
 | **T4** | **Hardlink-Aware 3-Stage `BLAKE3` Dedup + Merkle Whole-Folder Clones** | `backend-specialist` | `clean-code`, `performance-profiling` | **P1** | T2 | Pending | **IN:** Indexed files → **OUT:** `backend/internal/dedup/exact.go` & `folders.go` → **VERIFY:** Unit tests verify hardlinks = 0B wasted & cloned folders group together |
 | **T5** | **Perceptual Media Similarity (`pHash`/`dHash` + Video Keyframes + Audio)** | `backend-specialist` | `clean-code` | **P1** | T2 | Pending | **IN:** Media files → **OUT:** `backend/internal/dedup/perceptual.go` → **VERIFY:** `go test ./internal/dedup/...` passes |
 | **T6** | **Bit-Rot Scrubber & Self-Healer + Broken File / Bad Extension Inspector** | `backend-specialist` | `clean-code` | **P1** | T3, T4 | Pending | **IN:** Checksummed files → **OUT:** `backend/internal/health/` → **VERIFY:** `go test ./internal/health/...` verifies bit-rot detection & self-healing |
 | **T7** | **Storage Treemaps, 24h/7d/30d Growth Delta & Hot/Warm/Cold Tiering** | `backend-specialist` | `clean-code` | **P1** | T2, T3 | Pending | **IN:** Directory sizes & snapshots → **OUT:** `backend/internal/analytics/` → **VERIFY:** `go test ./internal/analytics/...` verifies snapshot delta diffs & age brackets |
 | **T8** | **Safe Remediation Studio, Protected Paths, REST/SSE & MCP Endpoint** | `backend-specialist` | `api-patterns`, `clean-code` | **P1** | T4, T5, T6, T7 | Pending | **IN:** All core engines → **OUT:** `backend/internal/remediate/` & `backend/internal/api/` → **VERIFY:** `go test ./internal/remediate/... ./internal/api/...` passes |
 | **T9** | **Next.js Unified Web UI (6-Tab Studio)** | `frontend-specialist` | `frontend-design`, `nextjs-react-expert`, `tailwind-patterns` | **P2** | T8 | Scaffolded | **IN:** REST/SSE API → **OUT:** `frontend/src/` → **VERIFY:** `npm run build` succeeds |
-| **T10** | **Docker Compose Deployment, SWAG SSL & Live Homelab Verification** | `devops-engineer` | `homelab-provisioner`, `verify-changes` | **P3** | T9 | Pending | **IN:** Complete repo → **OUT:** Live container stack on `docker-vm` (`192.168.88.102`), SWAG SSL, GitHub + Gitea synced → **VERIFY:** End-to-end live verification passes |
+| **T10** | **Docker Compose Deployment, SWAG SSL & Live Homelab Verification** | `devops-engineer` | `homelab-provisioner`, `verify-changes` | **P3** | T9 | Pending | **IN:** Complete repo → **OUT:** Live container stack on `docker-vm` (`192.168.88.102`), SWAG SSL, GitHub + Forgejo synced → **VERIFY:** End-to-end live verification passes |

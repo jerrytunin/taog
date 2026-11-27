@@ -56,9 +56,9 @@ npm run dev
 
 ## Roadmap
 
-- [x] **T1:** Repository bootstrap & Gitea mirror (`jerrytunin/taog`)
+- [x] **T1:** Repository bootstrap — GitHub live, Forgejo remote configured (`jerrytunin/taog`)
 - [x] **T2:** SQLite WAL + FTS5 + snapshot & integrity schema + API/MCP skeleton
-- [ ] **T3:** Incremental walker, magic-byte sniffer, OCR/subtitle extractor & filmstrips
+- [x] **T3:** Incremental walker, magic-byte sniffer, OCR/subtitle extractor & filmstrips
 - [ ] **T4:** Hardlink-aware 3-stage BLAKE3 exact dedup + Merkle folder clones
 - [ ] **T5:** Perceptual media similarity (`pHash`/`dHash` + video keyframes)
 - [ ] **T6:** Bit-rot scrubber & 1-click self-healer + broken file inspector

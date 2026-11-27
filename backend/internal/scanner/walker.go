@@ -71,6 +71,17 @@ func NewEngine(store *db.Store, opts ...Option) *Engine {
 	return e
 }
 
+// NewDefaultEngine builds an Engine wired with the production content extractor
+// (text, archives, subtitles, PDF/OCR via external tools when present) and the
+// WebP/filmstrip previewer, writing thumbnails under thumbDir.
+func NewDefaultEngine(store *db.Store, thumbDir string, defaultConcurrency int) *Engine {
+	return NewEngine(store,
+		WithExtractor(NewContentExtractor(nil)),
+		WithPreviewer(NewMediaPreviewer(nil)),
+		WithThumbDir(thumbDir),
+		WithDefaultConcurrency(defaultConcurrency),
+	)
+}
 // mountLimiter bounds concurrent file I/O against one mount root across all scans.
 type mountLimiter struct {
 	mu    sync.Mutex
