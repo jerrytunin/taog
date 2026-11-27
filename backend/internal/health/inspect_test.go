@@ -422,3 +422,17 @@ func TestInspectSourcePersistsIssues(t *testing.T) {
 		t.Fatalf("second pass: %+v %v", again, err)
 	}
 }
+
+func TestArchiveInputBoundsRepeatedMetadataReads(t *testing.T) {
+	input := archiveInput{ReaderAt: strings.NewReader("archive"), remaining: 4}
+	buf := make([]byte, 3)
+	if n, err := input.ReadAt(buf, 0); n != 3 || err != nil {
+		t.Fatalf("first read: %d %v", n, err)
+	}
+	if n, err := input.ReadAt(buf, 0); n != 0 || !errors.Is(err, errBudgetExhausted) {
+		t.Fatalf("second read: %d %v", n, err)
+	}
+	if corrupt, _ := archiveReadVerdict(t.Context(), "zip", errBudgetExhausted); corrupt {
+		t.Fatal("budget exhaustion marked corrupt")
+	}
+}

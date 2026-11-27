@@ -206,7 +206,7 @@ func (in *Inspector) checkStructure(ctx context.Context, path string, kind struc
 // isAccessErr reports OS-level open/read failures, which say nothing about the file's structure.
 func isAccessErr(err error) bool {
 	var pe *fs.PathError
-	return errors.As(err, &pe)
+	return errors.As(err, &pe) || errors.Is(err, errBudgetExhausted)
 }
 
 func inconclusive(prefix string, err error) (bool, string) {
@@ -300,15 +300,50 @@ func archiveReadVerdict(ctx context.Context, prefix string, err error) (bool, st
 	return true, prefix + ": " + err.Error()
 }
 
+// Archive parsers read directory metadata before returning their entry lists.
+type archiveInput struct {
+	io.ReaderAt
+	remaining int64
+}
+
+func (a *archiveInput) ReadAt(p []byte, off int64) (int, error) {
+	if int64(len(p)) > a.remaining {
+		return 0, errBudgetExhausted
+	}
+	n, err := a.ReaderAt.ReadAt(p, off)
+	a.remaining -= int64(n)
+	return n, err
+}
+
+func openArchive[T any](path string, parse func(io.ReaderAt, int64) (*T, error)) (*T, *os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	input := &archiveInput{ReaderAt: f, remaining: 8 << 20}
+	r, err := parse(input, st.Size())
+	if err != nil && !(r != nil && errors.Is(err, zip.ErrInsecurePath)) {
+		f.Close()
+		return nil, nil, err
+	}
+	input.remaining = maxArchiveVerifyBytes
+	return r, f, nil
+}
+
 func checkZip(ctx context.Context, path string) (bool, string) {
-	zr, err := zip.OpenReader(path)
-	if err != nil && !(errors.Is(err, zip.ErrInsecurePath) && zr != nil) {
+	zr, file, err := openArchive(path, zip.NewReader)
+	if err != nil {
 		if isAccessErr(err) {
 			return inconclusive("zip", err)
 		}
 		return true, "zip: " + err.Error()
 	}
-	defer zr.Close()
+	defer file.Close()
 
 	remaining := int64(maxArchiveVerifyBytes)
 	skipped := 0
@@ -354,7 +389,7 @@ func checkTar(ctx context.Context, path string, gz bool) (bool, string) {
 	prefix := "tar"
 	if gz {
 		prefix = "tar.gz"
-		gr, err := gzip.NewReader(f)
+		gr, err := gzip.NewReader(&budgetReader{r: f, n: maxArchiveVerifyBytes})
 		if err != nil {
 			return archiveReadVerdict(ctx, prefix+" gzip header", err)
 		}
@@ -400,7 +435,7 @@ func checkGzip(ctx context.Context, path string) (bool, string) {
 		return inconclusive("gzip", err)
 	}
 	defer f.Close()
-	gr, err := gzip.NewReader(f)
+	gr, err := gzip.NewReader(&budgetReader{r: f, n: maxArchiveVerifyBytes})
 	if err != nil {
 		return archiveReadVerdict(ctx, "gzip header", err)
 	}
@@ -421,14 +456,14 @@ func is7zEncrypted(err error) bool {
 }
 
 func check7z(ctx context.Context, path string) (bool, string) {
-	rc, err := sevenzip.OpenReader(path)
+	rc, file, err := openArchive(path, sevenzip.NewReader)
 	if err != nil {
 		if isAccessErr(err) || is7zEncrypted(err) {
 			return inconclusive("7z", err)
 		}
 		return true, "7z: " + err.Error()
 	}
-	defer rc.Close()
+	defer file.Close()
 
 	remaining := int64(maxArchiveVerifyBytes)
 	for i, f := range rc.File {
