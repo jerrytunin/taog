@@ -317,7 +317,7 @@ func checkFile(ctx context.Context, root string, rec db.FileRecord) scrubResult 
 		res.outcome = outcomeChanged // written to while hashing
 		return res
 	}
-	if cur, err := os.Lstat(abs); err != nil || !os.SameFile(cur, opened) {
+	if cur, err := os.Lstat(abs); err != nil || !os.SameFile(cur, opened) || !matchesIndex(cur, rec) {
 		res.outcome = outcomeChanged // replaced while hashing
 		return res
 	}
@@ -468,14 +468,18 @@ func (s *Scrubber) HealEvent(ctx context.Context, eventID int64) (HealResult, er
 	result := HealResult{EventID: ev.ID, FileID: target.ID, VerifiedBLAKE3: ev.ExpectedBLAKE3}
 
 	// The mismatch may have been transient (flaky read path): nothing to copy if it hashes clean now.
-	if digest, n, err := hashPath(ctx, targetAbs); err == nil && n == target.SizeBytes &&
-		strings.EqualFold(digest, ev.ExpectedBLAKE3) {
+	digest, n, err := hashPath(ctx, targetAbs)
+	if err != nil {
+		return HealResult{}, fmt.Errorf("read target: %w", err)
+	}
+	if n == target.SizeBytes && strings.EqualFold(digest, ev.ExpectedBLAKE3) {
 		if err := s.store.MarkBitRotHealed(ctx, ev.ID, 0, time.Now()); err != nil {
 			return HealResult{}, fmt.Errorf("mark event healed: %w", err)
 		}
 		return result, nil
-	} else if ctx.Err() != nil {
-		return HealResult{}, ctx.Err()
+	}
+	if n != target.SizeBytes || !strings.EqualFold(digest, ev.ActualBLAKE3) {
+		return HealResult{}, ErrTargetChanged
 	}
 
 	donors, err := s.store.FindHealthyDuplicates(ctx, ev.ExpectedBLAKE3, ev.FileID)
@@ -513,7 +517,7 @@ func (s *Scrubber) HealEvent(ctx context.Context, eventID int64) (HealResult, er
 			continue
 		}
 
-		n, err := restoreFromDonor(ctx, targetAbs, tInfo, donorAbs, ev.ExpectedBLAKE3, target.SizeBytes)
+		n, err := restoreFromDonor(ctx, targetAbs, tInfo, donorAbs, ev.ExpectedBLAKE3, ev.ActualBLAKE3, target.SizeBytes)
 		if errors.Is(err, errDonorRejected) {
 			rejected = append(rejected, fmt.Sprintf("file %d: %v", d.ID, err))
 			continue
@@ -544,7 +548,7 @@ func (s *Scrubber) HealEvent(ctx context.Context, eventID int64) (HealResult, er
 
 // restoreFromDonor verifies donorAbs and atomically replaces targetAbs with its bytes. Errors
 // wrapping errDonorRejected mean "try the next donor"; any other error aborts the heal.
-func restoreFromDonor(ctx context.Context, targetAbs string, tInfo os.FileInfo, donorAbs, expected string, size int64) (int64, error) {
+func restoreFromDonor(ctx context.Context, targetAbs string, tInfo os.FileInfo, donorAbs, expected, observed string, size int64) (int64, error) {
 	// 1. Verify the donor on disk before touching anything near the target.
 	dInfo, err := os.Lstat(donorAbs)
 	if err != nil {
@@ -633,6 +637,16 @@ func restoreFromDonor(ctx context.Context, targetAbs string, tInfo os.FileInfo, 
 
 	// 5. Atomic replace. Windows refuses to replace a read-only destination, so its read-only bit
 	// is lifted for the rename and restored if the rename fails.
+	digest, n, err = hashPath(ctx, targetAbs)
+	if err != nil {
+		return 0, fmt.Errorf("recheck target: %w", err)
+	}
+	cur, err := os.Lstat(targetAbs)
+	if err != nil || !os.SameFile(cur, tInfo) || cur.Mode() != tInfo.Mode() ||
+		!cur.ModTime().Equal(tInfo.ModTime()) || cur.Size() != size ||
+		n != size || !strings.EqualFold(digest, observed) {
+		return 0, ErrTargetChanged
+	}
 	liftedReadOnly := false
 	if runtime.GOOS == "windows" && tInfo.Mode().Perm()&0o200 == 0 {
 		if err := os.Chmod(targetAbs, tInfo.Mode().Perm()|0o200); err != nil {

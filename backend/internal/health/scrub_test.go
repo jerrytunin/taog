@@ -503,7 +503,11 @@ func TestHealRejectsCorruptedDonor(t *testing.T) {
 	corrupted := readFile(t, targetAbs)
 
 	s := NewScrubber(fx.store, 2)
-	ev, err := fx.store.CreateBitRotEvent(fx.ctx, target.ID, target.Blake3Hash, strings.Repeat("ab", 32))
+	actual, _, err := hashPath(fx.ctx, targetAbs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := fx.store.CreateBitRotEvent(fx.ctx, target.ID, target.Blake3Hash, actual)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,6 +566,16 @@ func TestHealRefusesLegitimatelyChangedTarget(t *testing.T) {
 	report, err := s.Scrub(fx.ctx, 0)
 	if err != nil || report.BitRotDetected != 1 {
 		t.Fatalf("scrub: %+v %v", report, err)
+	}
+
+	// A second edit can preserve the indexed size and timestamp.
+	flipBytesSilently(t, targetAbs, 76)
+	edited := readFile(t, targetAbs)
+	if _, err := s.HealEvent(fx.ctx, report.Events[0].ID); !errors.Is(err, ErrTargetChanged) {
+		t.Fatalf("expected a changed target digest to block heal, got %v", err)
+	}
+	if !bytes.Equal(readFile(t, targetAbs), edited) {
+		t.Fatal("same-metadata edit was overwritten")
 	}
 
 	// The user saves new content before clicking heal: it must not be overwritten.
