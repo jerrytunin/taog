@@ -62,8 +62,8 @@ npm run dev
 - [x] **T3:** Incremental walker, magic-byte sniffer, OCR/subtitle extractor & filmstrips
 - [x] **T4:** Hardlink-aware 3-stage BLAKE3 exact dedup + Merkle folder clones
 - [x] **T5:** Perceptual media similarity (`pHash`/`dHash` + video keyframes)
-- [ ] **T6:** Bit-rot scrubber & 1-click self-healer + broken file inspector
-- [ ] **T7:** Storage treemaps, 24h/7d/30d growth delta & Hot/Warm/Cold tiering
+- [x] **T6:** Bit-rot scrubber & 1-click self-healer + broken file inspector
+- [x] **T7:** Storage treemaps, 24h/7d/30d growth delta & Hot/Warm/Cold tiering
 - [ ] **T8:** Safe remediation studio, protected paths & full MCP tools
 - [ ] **T9:** Full live wiring across all 6 Next.js studio tabs
 - [ ] **T10:** Homelab Docker Compose deployment on `docker-vm` & SWAG SSL
