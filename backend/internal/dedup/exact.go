@@ -30,10 +30,23 @@ func HashPartialBLAKE3(absPath string, sizeBytes int64) (partial string, full st
 	}
 	defer f.Close()
 
+	// The indexed size can be stale (file rewritten after the scan). Hashing a prefix or a
+	// different length as if it were the whole file would persist a wrong blake3_hash, so a size
+	// mismatch is an error and the file is skipped until the next scan refreshes it.
+	if st, serr := f.Stat(); serr != nil {
+		return "", "", fmt.Errorf("stat %q: %w", absPath, serr)
+	} else if st.Size() != sizeBytes {
+		return "", "", fmt.Errorf("%q: size changed since scan (indexed %d, on disk %d)", absPath, sizeBytes, st.Size())
+	}
+
 	if sizeBytes <= 2*PartialEdgeBytes {
 		buf := make([]byte, sizeBytes)
 		if _, err := io.ReadFull(f, buf); err != nil {
 			return "", "", fmt.Errorf("read %q: %w", absPath, err)
+		}
+		var extra [1]byte
+		if n, rerr := f.Read(extra[:]); n != 0 || (rerr != nil && rerr != io.EOF) {
+			return "", "", fmt.Errorf("%q: file grew while hashing", absPath)
 		}
 		h := blake3.New(32, nil)
 		_, _ = h.Write(buf)
@@ -62,6 +75,31 @@ func HashFileBLAKE3(absPath string) (string, error) {
 	}
 	defer f.Close()
 	return HashBLAKE3(f)
+}
+
+// hashFileBLAKE3Sized is HashFileBLAKE3 for a file whose indexed size is known: it errors when the
+// number of bytes hashed differs from sizeBytes, so a stale or concurrently modified file never
+// yields a digest that is stored as the full hash of the indexed row.
+func hashFileBLAKE3Sized(absPath string, sizeBytes int64) (string, error) {
+	f, err := os.Open(absPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil {
+		return "", err
+	} else if st.Size() != sizeBytes {
+		return "", fmt.Errorf("%q: size changed since scan (indexed %d, on disk %d)", absPath, sizeBytes, st.Size())
+	}
+	h := blake3.New(32, nil)
+	n, err := io.Copy(h, f)
+	if err != nil {
+		return "", err
+	}
+	if n != sizeBytes {
+		return "", fmt.Errorf("%q: read %d bytes, indexed size is %d", absPath, n, sizeBytes)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // PhysicalKey identifies the physical storage behind a file row. Hardlinks share a key; rows with
@@ -402,7 +440,7 @@ func (e *ExactEngine) Run(ctx context.Context, sourceID int64) (ExactReport, err
 		}
 	}
 	fullResults, err := e.runHashJobs(ctx, fullJobs, func(j hashJob) hashResult {
-		h, err := HashFileBLAKE3(j.path)
+		h, err := hashFileBLAKE3Sized(j.path, j.size)
 		return hashResult{key: j.key, full: h, err: err}
 	})
 	if err != nil {

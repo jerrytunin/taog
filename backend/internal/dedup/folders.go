@@ -206,7 +206,7 @@ func (e *FolderEngine) FindFolderCloneGroups(ctx context.Context) ([]FolderClone
 	for _, r := range recs {
 		byHash[r.MerkleHash] = append(byHash[r.MerkleHash], r)
 	}
-	cloned := make(map[dirRef]struct{})
+	cloned := make(map[dirRef]string) // clone-group member -> its Merkle hash
 	candidates := make(map[string][]db.DirMerkleRecord)
 	for h, members := range byHash {
 		if len(members) < 2 || members[0].FileCount <= 0 || members[0].TotalBytes <= 0 {
@@ -214,30 +214,37 @@ func (e *FolderEngine) FindFolderCloneGroups(ctx context.Context) ([]FolderClone
 		}
 		candidates[h] = members
 		for _, m := range members {
-			cloned[dirRef{m.SourceID, m.DirPath}] = struct{}{}
+			cloned[dirRef{m.SourceID, m.DirPath}] = h
 		}
 	}
 
-	hasClonedAncestor := func(m db.DirMerkleRecord) bool {
-		for d := m.DirPath; d != "."; {
-			d = path.Dir(d)
-			if _, ok := cloned[dirRef{m.SourceID, d}]; ok {
-				return true
+	// A group is implied (and dropped) only when every member sits directly below a clone-group
+	// member, all those parents share one Merkle hash, and every member has the same name inside
+	// its parent: equal parents then already contain equal children at equal relative paths.
+	// Merely having some cloned ancestor is not enough - the ancestors may belong to different
+	// groups (docs==docs_backup, work==work_backup, but docs/taxes==work/taxes is a new relation).
+	impliedByParent := func(members []db.DirMerkleRecord) bool {
+		parentHash, base := "", ""
+		for i, m := range members {
+			if m.DirPath == "." {
+				return false
+			}
+			ph, ok := cloned[dirRef{m.SourceID, path.Dir(m.DirPath)}]
+			if !ok {
+				return false
+			}
+			if i == 0 {
+				parentHash, base = ph, path.Base(m.DirPath)
+			} else if ph != parentHash || path.Base(m.DirPath) != base {
+				return false
 			}
 		}
-		return false
+		return true
 	}
 
 	out := make([]FolderCloneGroup, 0, len(candidates))
 	for h, members := range candidates {
-		collapsed := true
-		for _, m := range members {
-			if !hasClonedAncestor(m) {
-				collapsed = false
-				break
-			}
-		}
-		if collapsed {
+		if impliedByParent(members) {
 			continue
 		}
 		g := FolderCloneGroup{MerkleHash: h, FileCount: members[0].FileCount, TotalBytes: members[0].TotalBytes}
@@ -264,9 +271,9 @@ func (e *FolderEngine) FindFolderCloneGroups(ctx context.Context) ([]FolderClone
 	return out, nil
 }
 
-// FindFolderClones returns exact whole-folder clones. A group whose every member sits below a
-// directory that is itself part of a cloned group is dropped, so a cloned tree is reported once
-// at its top. FolderClone.DirPaths entries are formatted "<sourceID>:<dir_path>" because the
+// FindFolderClones returns exact whole-folder clones. A group whose every member sits directly
+// below members of one parent clone group (same name in each parent) is dropped, so a cloned
+// tree is reported once at its top while cross-group clones are still reported. FolderClone.DirPaths entries are formatted "<sourceID>:<dir_path>" because the
 // shared FolderClone type has no separate source field; use FindFolderCloneGroups for structured data.
 func (e *FolderEngine) FindFolderClones(ctx context.Context) ([]FolderClone, error) {
 	groups, err := e.FindFolderCloneGroups(ctx)
@@ -287,6 +294,19 @@ func (e *FolderEngine) FindFolderClones(ctx context.Context) ([]FolderClone, err
 type subsetEntry struct {
 	dir   int
 	count int64
+}
+
+// maxSubsetHashFanout caps how many directories a single file hash may pair across in
+// FindSubsetFolderClones. A hash present in more directories (a LICENSE file, node_modules
+// boilerplate, empty-ish templates) would otherwise generate O(k^2) pairs. Such hashes still count
+// towards dirBytes (the overlap denominator) but are not used as pairing evidence, so subset
+// detection is conservative for ubiquitous files.
+const maxSubsetHashFanout = 256
+
+// cloneAnchor records the clone-group member (and relative path below it) a directory sits under.
+type cloneAnchor struct {
+	member dirRef
+	rel    string
 }
 
 // FindSubsetFolderClones finds directory pairs where at least minOverlap (default 0.95) of the
@@ -310,8 +330,12 @@ func (e *FolderEngine) FindSubsetFolderClones(ctx context.Context, minOverlap fl
 		return nil, err
 	}
 	merkleOf := make(map[dirRef]string, len(merkle))
+	hashMembers := make(map[string]int)
 	for _, m := range merkle {
 		merkleOf[dirRef{m.SourceID, m.DirPath}] = m.MerkleHash
+		if m.FileCount > 0 && m.TotalBytes > 0 {
+			hashMembers[m.MerkleHash]++
+		}
 	}
 
 	dirIdx := make(map[dirRef]int)
@@ -356,6 +380,45 @@ func (e *FolderEngine) FindSubsetFolderClones(ctx context.Context, minOverlap fl
 		}
 	}
 
+	// anchors[i] maps each exact-clone Merkle hash found at or above directory i to the group
+	// member it sits under. Two directories that sit under different members of the same clone
+	// group at the same relative path are already covered by that exact clone.
+	anchors := make([]map[string]cloneAnchor, len(dirs))
+	anchorsOf := func(i int) map[string]cloneAnchor {
+		if anchors[i] != nil {
+			return anchors[i]
+		}
+		m := make(map[string]cloneAnchor)
+		ref := dirs[i]
+		for d := ref.dir; ; d = path.Dir(d) {
+			if h, ok := merkleOf[dirRef{ref.source, d}]; ok && hashMembers[h] >= 2 {
+				rel := ""
+				switch {
+				case d == ref.dir:
+				case d == ".":
+					rel = ref.dir
+				default:
+					rel = strings.TrimPrefix(ref.dir, d+"/")
+				}
+				m[h] = cloneAnchor{member: dirRef{ref.source, d}, rel: rel}
+			}
+			if d == "." {
+				break
+			}
+		}
+		anchors[i] = m
+		return m
+	}
+	impliedByExactClone := func(i, j int) bool {
+		ai, aj := anchorsOf(i), anchorsOf(j)
+		for h, x := range ai {
+			if y, ok := aj[h]; ok && x.member != y.member && x.rel == y.rel {
+				return true
+			}
+		}
+		return false
+	}
+
 	type pairKey struct{ a, b int }
 	type pairVal struct{ bytes, files int64 }
 	pairs := make(map[pairKey]*pairVal)
@@ -363,11 +426,14 @@ func (e *FolderEngine) FindSubsetFolderClones(ctx context.Context, minOverlap fl
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if len(entries) < 2 {
+		if len(entries) < 2 || len(entries) > maxSubsetHashFanout {
 			continue
 		}
 		size := hashSize[h]
 		for x := 0; x < len(entries); x++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			for y := x + 1; y < len(entries); y++ {
 				a, b := entries[x], entries[y]
 				da, db2 := dirs[a.dir], dirs[b.dir]
@@ -384,6 +450,9 @@ func (e *FolderEngine) FindSubsetFolderClones(ctx context.Context, minOverlap fl
 					k.a, k.b = k.b, k.a
 				}
 				pv := pairs[k]
+				if pv == nil && impliedByExactClone(k.a, k.b) {
+					continue
+				}
 				if pv == nil {
 					pv = &pairVal{}
 					pairs[k] = pv
