@@ -56,7 +56,7 @@ npm run dev
 
 ## Roadmap
 
-- [x] **T1:** Repository bootstrap — GitHub live, Forgejo remote configured (`jerrytunin/taog`)
+- [x] **T1:** Repository bootstrap — GitHub live, Forgejo remote configured (`https://forgejo.tunin.io/jerrytunin/taog`)
 - [x] **T2:** SQLite WAL + FTS5 + snapshot & integrity schema + API/MCP skeleton
 - [x] **T3:** Incremental walker, magic-byte sniffer, OCR/subtitle extractor & filmstrips
 - [ ] **T4:** Hardlink-aware 3-stage BLAKE3 exact dedup + Merkle folder clones

@@ -3,7 +3,9 @@ package scanner
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/gif"
@@ -327,5 +329,37 @@ func TestFilmstripGraceful(t *testing.T) {
 	rel, corrupt, err = NewMediaPreviewer(mr).Generate(context.Background(), "/v/a.mp4", "video/mp4", ".mp4", dir, "aabbcc")
 	if rel != "" || !corrupt || err != nil {
 		t.Fatalf("%q %v %v", rel, corrupt, err)
+	}
+}
+
+// hugePNGHeader returns a PNG signature + IHDR claiming w x h pixels (no pixel data).
+func hugePNGHeader(w, h uint32) []byte {
+	var b bytes.Buffer
+	b.WriteString("\x89PNG\r\n\x1a\n")
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:], w)
+	binary.BigEndian.PutUint32(ihdr[4:], h)
+	ihdr[8], ihdr[9] = 8, 2 // 8-bit RGB
+	var l [4]byte
+	binary.BigEndian.PutUint32(l[:], uint32(len(ihdr)))
+	b.Write(l[:])
+	chunk := append([]byte("IHDR"), ihdr...)
+	b.Write(chunk)
+	var crc [4]byte
+	binary.BigEndian.PutUint32(crc[:], crc32.ChecksumIEEE(chunk))
+	b.Write(crc[:])
+	return b.Bytes()
+}
+
+func TestThumbOversizeImageNotCorrupt(t *testing.T) {
+	p := NewMediaPreviewer(&mockRunner{})
+	dir := t.TempDir()
+	src := writeTemp(t, "panorama.png", hugePNGHeader(20000, 20000)) // 400MP > maxDecodePixels
+	rel, corrupt, err := p.Generate(context.Background(), src, "image/png", ".png", dir, "d0aa")
+	if err != nil || rel != "" || corrupt {
+		t.Fatalf("oversize image: rel=%q corrupt=%v err=%v, want empty/false/nil", rel, corrupt, err)
+	}
+	if _, serr := os.Stat(filepath.Join(dir, "d0", "d0aa.webp")); !os.IsNotExist(serr) {
+		t.Fatal("oversize image should not produce a thumbnail")
 	}
 }

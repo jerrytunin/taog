@@ -124,6 +124,9 @@ func (p *MediaPreviewer) Generate(ctx context.Context, absPath string, mimeType 
 	}
 
 	corrupt, err := p.generateImageThumb(absPath, outPath)
+	if errors.Is(err, errImageTooLarge) {
+		return "", false, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
@@ -141,6 +144,9 @@ func isThumbableImage(mime string) bool {
 	return false
 }
 
+// errImageTooLarge marks a valid image that exceeds maxDecodePixels (skipped, not corrupt).
+var errImageTooLarge = errors.New("image exceeds maximum decode size")
+
 // generateImageThumb decodes absPath, downsizes it and writes a lossy WebP.
 func (p *MediaPreviewer) generateImageThumb(absPath, outPath string) (corrupt bool, err error) {
 	f, err := os.Open(absPath)
@@ -153,8 +159,12 @@ func (p *MediaPreviewer) generateImageThumb(absPath, outPath string) (corrupt bo
 	if err != nil {
 		return true, nil
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return true, nil
+	}
+	if int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
+		// A valid but huge image (panorama, scan) is not corrupt; just skip the thumbnail.
+		return false, errImageTooLarge
 	}
 	if _, err := f.Seek(0, 0); err != nil {
 		return false, err

@@ -1,6 +1,6 @@
 # Taog — Unified Storage Intelligence, Search, Deduplication & Self-Healing Engine
 
-> **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo $F ($S))
+> **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo `https://forgejo.tunin.io/jerrytunin/taog` · `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`)
 > **Ports:** Backend API/SSE/MCP `:8115` · Next.js Studio UI `:8116`
 
 ## 1. Overview
@@ -43,7 +43,7 @@ A from-scratch, open-source, self-hosted platform built in **Go** (native high-c
 - [ ] **Bit-Rot Self-Healing:** Detects simulated silent byte corruption (`mtime`/`size` preserved, bytes altered) and restores the corrupted file from a healthy duplicate copy.
 - [ ] **File Health & Perceptual Media:** Flags corrupted media/archives, mismatched file extensions, and resized/re-encoded image/video duplicates with WebP thumbnail/filmstrip previews.
 - [ ] **Historical Growth Diff & Tiering:** Computes directory size diffs between scan snapshots and classifies storage into Hot/Warm/Cold/Frozen tiers.
-- [x] **GitHub Live + Forgejo Remote Configured:** Repository live at github.com/jerrytunin/taog; secondary remote orgejo = $S.
+- [x] **GitHub Live + Forgejo Remote Configured:** Repository live at `github.com/jerrytunin/taog`; secondary remote `forgejo` = `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`.
 
 ---
 
@@ -97,7 +97,7 @@ taog/
 
 | Task ID | Name | Agent | Skills | Priority | Dependencies | Status | INPUT → OUTPUT → VERIFY |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **T1** | **GitHub + Forgejo Repository Bootstrap** | `devops-engineer` | `gitea-workflow`, `bash-linux` | **P0** | None | **Done (GitHub live, Forgejo remote configured)** | **IN:** Final project name (`taog`) & GitHub owner (`jerrytunin`) → **OUT:** GitHub repo + Forgejo remote ($S) → **VERIFY:** `git remote -v` & initial commit pushed |
+| **T1** | **GitHub + Forgejo Repository Bootstrap** | `devops-engineer` | `gitea-workflow`, `bash-linux` | **P0** | None | **Done (GitHub live, Forgejo remote configured)** | **IN:** Final project name (`taog`) & GitHub owner (`jerrytunin`) → **OUT:** GitHub repo + Forgejo remote (`ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`) → **VERIFY:** `git remote -v` & initial commit pushed |
 | **T2** | **SQLite WAL + FTS5 + Snapshot & Integrity Schema** | `database-architect` | `database-design`, `clean-code` | **P0** | T1 | **Done (Core)** | **IN:** Schema for `sources`, `files`, `files_fts`, `dir_merkle`, `snapshots`, `tags`, `protected_paths`, `bitrot_events` → **OUT:** `backend/internal/db/` + REST/SSE/MCP base → **VERIFY:** `go test ./internal/db/... ./internal/api/...` passes |
 | **T3** | **Incremental Walker, Magic-Byte Sniffer, OCR/Subtitle Extractor & Filmstrip Generator** | `backend-specialist` | `clean-code`, `performance-profiling` | **P1** | T2 | **Done** | **IN:** Mount roots → **OUT:** `backend/internal/scanner/` → **VERIFY:** `go test ./internal/scanner/...` passes |
 | **T4** | **Hardlink-Aware 3-Stage `BLAKE3` Dedup + Merkle Whole-Folder Clones** | `backend-specialist` | `clean-code`, `performance-profiling` | **P1** | T2 | Pending | **IN:** Indexed files → **OUT:** `backend/internal/dedup/exact.go` & `folders.go` → **VERIFY:** Unit tests verify hardlinks = 0B wasted & cloned folders group together |

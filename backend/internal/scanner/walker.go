@@ -82,6 +82,7 @@ func NewDefaultEngine(store *db.Store, thumbDir string, defaultConcurrency int) 
 		WithDefaultConcurrency(defaultConcurrency),
 	)
 }
+
 // mountLimiter bounds concurrent file I/O against one mount root across all scans.
 type mountLimiter struct {
 	mu    sync.Mutex
