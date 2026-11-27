@@ -1,0 +1,29 @@
+# Go binaries & build artifacts
+taog
+bin/
+backend/server
+backend/taog
+*.out
+*.exe
+
+# SQLite & runtime data
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Frontend (Next.js)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+frontend/next-env.d.ts
+
+# OS / Editor
+.DS_Store
+Thumbs.db

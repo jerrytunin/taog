@@ -1,0 +1,35 @@
+services:
+  taog-backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: taog-backend
+    restart: unless-stopped
+    ports:
+      - "8115:8115"
+    environment:
+      - TAOG_ADDR=:8115
+      - TAOG_DB_PATH=/data/taog.db
+      - TAOG_THUMB_DIR=/data/thumbs
+      - TAOG_MOUNT_ROOT=/mnt
+      - TAOG_CORS_ORIGIN=*
+      - TAOG_SCAN_CONCURRENCY=4
+    volumes:
+      - ./data:/data
+      # Uncomment to expose host/NAS mounts read-only for indexing:
+      # - /mnt:/mnt:ro,rslave
+
+  taog-frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - NEXT_PUBLIC_API_URL=http://localhost:8115
+    container_name: taog-frontend
+    restart: unless-stopped
+    ports:
+      - "8116:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8115
+    depends_on:
+      - taog-backend

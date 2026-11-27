@@ -1,0 +1,19 @@
+@import "tailwindcss";
+
+:root {
+  --taog-bg: #0b0d0c;
+  --taog-surface: #131615;
+  --taog-border: #242927;
+  --taog-bone: #f3f2ed;
+  --taog-ash: #8b948f;
+  --taog-amber: #f59e0b;
+  --taog-emerald: #10b981;
+  --taog-crimson: #ef4444;
+}
+
+html,
+body {
+  background-color: var(--taog-bg);
+  color: var(--taog-bone);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
