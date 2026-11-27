@@ -522,13 +522,13 @@ func mediaTypeOfMime(mime string) string {
 	return ""
 }
 
-type hashJob struct {
+type perceptualHashJob struct {
 	id   int64
 	path string
 	kind string
 }
 
-type hashResult struct {
+type perceptualHashResult struct {
 	id   int64
 	hash uint64
 	ok   bool
@@ -551,15 +551,15 @@ func (e *PerceptualEngine) IndexMediaHashes(ctx context.Context, sourceID int64)
 		return 0, 0, err
 	}
 
-	jobs := make(chan hashJob)
-	results := make(chan hashResult)
+	jobs := make(chan perceptualHashJob)
+	results := make(chan perceptualHashResult)
 	var wg sync.WaitGroup
 	for i := 0; i < e.concurrency; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				r := hashResult{id: j.id}
+				r := perceptualHashResult{id: j.id}
 				if ctx.Err() == nil {
 					switch j.kind {
 					case "image":
@@ -580,16 +580,16 @@ func (e *PerceptualEngine) IndexMediaHashes(ctx context.Context, sourceID int64)
 	go func() {
 		defer close(jobs)
 		for _, f := range files {
-			var job hashJob
+			var job perceptualHashJob
 			path, ok := "", false
 			if root, has := roots[f.SourceID]; has {
 				path, ok = safeJoin(root, f.RelPath)
 			}
 			kind := mediaTypeOfMime(f.MagicMime)
 			if ok && (kind == "image" || kind == "video") {
-				job = hashJob{id: f.ID, path: path, kind: kind}
+				job = perceptualHashJob{id: f.ID, path: path, kind: kind}
 			} else {
-				job = hashJob{id: f.ID}
+				job = perceptualHashJob{id: f.ID}
 			}
 			select {
 			case jobs <- job:

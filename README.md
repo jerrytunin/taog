@@ -22,6 +22,7 @@ Taog is a self-hosted, open-source platform written in **Go** (with embedded **S
 - **Backend (`./backend`)**: Pure-Go (`CGO_ENABLED=0`) HTTP/SSE/MCP server using `modernc.org/sqlite` (WAL + FTS5) and `lukechampine.com/blake3`.
 - **Frontend (`./frontend`)**: Next.js 15 App Router + React 19 + pure Tailwind CSS v4 6-tab studio UI (`Search`, `Treemap`, `Duplicates`, `Media`, `Integrity`, `Sources`).
 - **Default Ports**: Backend API & MCP on `:8115`, Web UI on `:8116`.
+- **Homelab Domain**: `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf`) is configured; ports `8115` & `8116` are reserved in `PORTS.md` for T10 deployment.
 
 ## Quickstart (Docker Compose)
 
@@ -59,8 +60,8 @@ npm run dev
 - [x] **T1:** Repository bootstrap — GitHub live, Forgejo remote configured (`https://forgejo.tunin.io/jerrytunin/taog`)
 - [x] **T2:** SQLite WAL + FTS5 + snapshot & integrity schema + API/MCP skeleton
 - [x] **T3:** Incremental walker, magic-byte sniffer, OCR/subtitle extractor & filmstrips
-- [ ] **T4:** Hardlink-aware 3-stage BLAKE3 exact dedup + Merkle folder clones
-- [ ] **T5:** Perceptual media similarity (`pHash`/`dHash` + video keyframes)
+- [x] **T4:** Hardlink-aware 3-stage BLAKE3 exact dedup + Merkle folder clones
+- [x] **T5:** Perceptual media similarity (`pHash`/`dHash` + video keyframes)
 - [ ] **T6:** Bit-rot scrubber & 1-click self-healer + broken file inspector
 - [ ] **T7:** Storage treemaps, 24h/7d/30d growth delta & Hot/Warm/Cold tiering
 - [ ] **T8:** Safe remediation studio, protected paths & full MCP tools
