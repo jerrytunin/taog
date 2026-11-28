@@ -4,8 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jerrytunin/taog/internal/analytics"
+	"github.com/jerrytunin/taog/internal/dedup"
+	"github.com/jerrytunin/taog/internal/health"
+	"github.com/jerrytunin/taog/internal/scanner"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jerrytunin/taog/internal/config"
@@ -16,15 +21,30 @@ const serviceVersion = "0.1.0-alpha"
 
 // Server serves Taog REST, SSE, and MCP JSON-RPC endpoints.
 type Server struct {
-	cfg   config.Config
-	store *db.Store
-	mux   *http.ServeMux
+	hub       *EventHub
+	scans     sync.Map
+	scanner   scanner.Scanner
+	exact     *dedup.ExactEngine
+	folders   *dedup.FolderEngine
+	media     *dedup.PerceptualEngine
+	scrubber  *health.Scrubber
+	inspector *health.Inspector
+	treemap   *analytics.TreemapEngine
+	growth    *analytics.GrowthEngine
+	tiers     *analytics.TieringEngine
+	cfg       config.Config
+	store     *db.Store
+	mux       *http.ServeMux
 }
 
 // NewServer constructs an HTTP handler wired to the provided Config and Store.
 func NewServer(cfg config.Config, store *db.Store) *Server {
 	s := &Server{
-		cfg:   cfg,
+		cfg: cfg, hub: NewEventHub(), scanner: scanner.NewDefaultEngine(store, cfg.ThumbDir, cfg.ScanConcurrency),
+		exact: dedup.NewExactEngine(store, cfg.ScanConcurrency), folders: dedup.NewFolderEngine(store),
+		media:    dedup.NewPerceptualEngine(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
+		scrubber: health.NewScrubber(store, cfg.ScanConcurrency), inspector: health.NewInspector(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
+		treemap: analytics.NewTreemapEngine(store), growth: analytics.NewGrowthEngine(store), tiers: analytics.NewTieringEngine(store),
 		store: store,
 		mux:   http.NewServeMux(),
 	}
@@ -38,17 +58,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		origin = "*"
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
-	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, thumbPrefix) && !validThumb.MatchString(strings.TrimPrefix(r.URL.Path, thumbPrefix)) {
+		writeError(w, 400, "invalid thumbnail path")
+		return
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
 func (s *Server) routes() {
+	s.engineRoutes()
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	s.mux.HandleFunc("GET /api/v1/sources", s.handleListSources)
@@ -135,6 +160,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	ch := s.hub.Subscribe()
+	defer s.hub.Unsubscribe(ch)
 	fmt.Fprintf(w, "event: ready\ndata: {\"status\":\"connected\",\"service\":\"taog\"}\n\n")
 	flusher.Flush()
 
@@ -145,81 +172,15 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case ev := <-ch:
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, ev.Data); err != nil {
+				return
+			}
+			flusher.Flush()
 		case <-ticker.C:
 			fmt.Fprintf(w, ": keepalive\n\n")
 			flusher.Flush()
 		}
-	}
-}
-
-type mcpRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      any             `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
-
-func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	var req mcpRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      nil,
-			"error":   map[string]any{"code": -32700, "message": "parse error"},
-		})
-		return
-	}
-
-	switch req.Method {
-	case "initialize":
-		writeJSON(w, http.StatusOK, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req.ID,
-			"result": map[string]any{
-				"protocolVersion": "2024-11-05",
-				"serverInfo":      map[string]any{"name": "taog", "version": serviceVersion},
-				"capabilities":    map[string]any{"tools": map[string]any{}},
-			},
-		})
-	case "tools/list":
-		writeJSON(w, http.StatusOK, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req.ID,
-			"result":  map[string]any{"tools": plannedMCPTools()},
-		})
-	default:
-		writeJSON(w, http.StatusOK, map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req.ID,
-			"error":   map[string]any{"code": -32601, "message": "method not found"},
-		})
-	}
-}
-
-func plannedMCPTools() []map[string]any {
-	return []map[string]any{
-		{
-			"name":        "taog_search_files",
-			"description": "Search indexed filenames, paths, OCR text, subtitles, and archive contents via SQLite FTS5.",
-			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"query": map[string]any{"type": "string"}},
-				"required":   []string{"query"},
-			},
-		},
-		{
-			"name":        "taog_storage_growth",
-			"description": "Query 24h, 7d, or 30d directory growth deltas across indexed hosts and NAS shares.",
-			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"window": map[string]any{"type": "string", "enum": []string{"24h", "7d", "30d"}}},
-			},
-		},
-		{
-			"name":        "taog_reclaimable_summary",
-			"description": "Summarize reclaimable space from exact BLAKE3 duplicates, Merkle folder clones, and perceptual media matches.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
-		},
 	}
 }
 

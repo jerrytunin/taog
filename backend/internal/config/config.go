@@ -7,6 +7,8 @@ import (
 
 // Config holds runtime settings loaded from environment variables.
 type Config struct {
+	QuarantineDir   string
+	WebhookURL      string
 	Addr            string
 	DBPath          string
 	ThumbDir        string
@@ -18,6 +20,8 @@ type Config struct {
 // Load reads configuration from environment variables with homelab-ready defaults.
 func Load() Config {
 	return Config{
+		QuarantineDir:   envOrDefault("TAOG_QUARANTINE_DIR", "./data/quarantine"),
+		WebhookURL:      os.Getenv("TAOG_WEBHOOK_URL"),
 		Addr:            envOrDefault("TAOG_ADDR", ":8115"),
 		DBPath:          envOrDefault("TAOG_DB_PATH", "./data/taog.db"),
 		ThumbDir:        envOrDefault("TAOG_THUMB_DIR", "./data/thumbs"),

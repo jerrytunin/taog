@@ -117,7 +117,7 @@ func TestMCPToolsList(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode mcp response failed: %v", err)
 	}
-	if len(resp.Result.Tools) != 3 {
-		t.Fatalf("expected 3 MCP tools, got %d", len(resp.Result.Tools))
+	if len(resp.Result.Tools) != 5 {
+		t.Fatalf("expected 5 MCP tools, got %d", len(resp.Result.Tools))
 	}
 }
