@@ -3,7 +3,7 @@
 > **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo `https://forgejo.tunin.io/jerrytunin/taog` · `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`)
 > **Ports:** Backend API/SSE/MCP `:8115` · Next.js Studio UI `:8116`
 > **Homelab Domain:** `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf` on `docker-vm`) is configured and returns TLS-trusted `502` until T10 deploys; ports `8115` & `8116` are reserved in `PORTS.md` for T10.
-> **Public website** source for https://taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
+> **Public website** source for https://www.taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
 
 ## 1. Overview
 A from-scratch, open-source, self-hosted platform built in **Go** (native high-concurrency scanner, indexer, deduplicator, and integrity healer) and **Next.js + Tailwind CSS v4** (modern unified web UI). It combines and surpasses `sist2` + `Diskover Enterprise` + `Czkawka` + `rmlint` + `Spacedrive` into a single Docker Compose stack:

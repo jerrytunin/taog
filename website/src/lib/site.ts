@@ -1,4 +1,4 @@
-export const SITE_URL = "https://taog.dev";
+export const SITE_URL = "https://www.taog.dev";
 export const REPO_URL = "https://github.com/jerrytunin/taog";
 export const ISSUES_URL = `${REPO_URL}/issues`;
 export const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;

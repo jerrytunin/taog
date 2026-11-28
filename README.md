@@ -23,7 +23,7 @@ Taog is a self-hosted, open-source platform written in **Go** (with embedded **S
 - **Frontend (`./frontend`)**: Next.js 15 App Router + React 19 + pure Tailwind CSS v4 6-tab studio UI (`Search`, `Treemap`, `Duplicates`, `Media`, `Integrity`, `Sources`).
 - **Default Ports**: Backend API & MCP on `:8115`, Web UI on `:8116`.
 - **Homelab Domain**: `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf`) is configured; ports `8115` & `8116` are reserved in `PORTS.md` for T10 deployment.
-- **Public website** source for https://taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
+- **Public website** source for https://www.taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
 
 ## Quickstart (Docker Compose)
 

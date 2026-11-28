@@ -32,8 +32,8 @@ ErrorDocument 404 /404.html
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
 
   RewriteCond %{REQUEST_URI} !^/\.well-known/
-  RewriteCond %{HTTP_HOST} ^www\.taog\.dev$ [NC]
-  RewriteRule ^ https://taog.dev%{REQUEST_URI} [R=301,L]
+  RewriteCond %{HTTP_HOST} ^taog\.dev$ [NC]
+  RewriteRule ^ https://www.taog.dev%{REQUEST_URI} [R=301,L]
 
   # Deny every dotfile (this file included) except /.well-known/
   RewriteRule (^|/)\.(?!well-known/) - [F,L]

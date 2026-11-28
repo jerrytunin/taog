@@ -2,7 +2,7 @@ name: Deploy website
 
 # Builds the taog.dev static export (website/) and publishes it to GitHub Pages.
 # Pull requests build and verify only; pushes to main deploy.
-# One-time setup: Settings -> Pages -> Source: "GitHub Actions", custom domain: taog.dev.
+# One-time setup: Settings -> Pages -> Source: "GitHub Actions", custom domain: www.taog.dev.
 
 on:
   push:
