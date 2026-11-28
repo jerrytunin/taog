@@ -1,0 +1,84 @@
+# ---------------------------------------------------------------------------
+# taog.dev - Apache rules for WHM/cPanel static hosting
+# Upload the contents of website/out/ (including this file) to public_html/.
+# ---------------------------------------------------------------------------
+
+Options -Indexes -MultiViews
+DirectoryIndex index.html
+AddDefaultCharset utf-8
+FileETag MTime Size
+
+# Next.js static export emits out/404.html
+ErrorDocument 404 /404.html
+
+<IfModule mod_mime.c>
+  AddType image/svg+xml                 .svg
+  AddType font/woff2                    .woff2
+  AddType application/manifest+json     .webmanifest
+  AddType text/plain                    .txt
+  AddType text/javascript               .js .mjs
+</IfModule>
+
+# ---------------------------------------------------------------------------
+# HTTPS + canonical host
+# ACME / AutoSSL validation under /.well-known/ is never redirected.
+# ---------------------------------------------------------------------------
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  RewriteCond %{REQUEST_URI} !^/\.well-known/
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+
+  RewriteCond %{REQUEST_URI} !^/\.well-known/
+  RewriteCond %{HTTP_HOST} ^www\.taog\.dev$ [NC]
+  RewriteRule ^ https://taog.dev%{REQUEST_URI} [R=301,L]
+
+  # Deny every dotfile (this file included) except /.well-known/
+  RewriteRule (^|/)\.(?!well-known/) - [F,L]
+</IfModule>
+
+# ---------------------------------------------------------------------------
+# Security headers
+# script-src needs 'unsafe-inline': the Next.js App Router static export
+# hydrates from inline RSC payload scripts. No third-party origins are used;
+# fonts are self-hosted by next/font at build time.
+# ---------------------------------------------------------------------------
+<IfModule mod_headers.c>
+  # Add "; preload" only once every taog.dev subdomain serves HTTPS.
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Cross-Origin-Opener-Policy "same-origin"
+  Header always set Permissions-Policy "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+  Header always unset X-Powered-By
+  Header unset X-Powered-By
+</IfModule>
+
+# ---------------------------------------------------------------------------
+# Caching
+#   /_next/static/*   content-hashed build output  -> 1 year, immutable
+#   HTML + RSC .txt   change every deploy          -> always revalidate
+#   everything else   svg, CNAME, robots, sitemap  -> 1 day
+# ---------------------------------------------------------------------------
+<IfModule mod_headers.c>
+  <If "%{REQUEST_URI} =~ m#^/_next/static/#">
+    Header set Cache-Control "public, max-age=31536000, immutable"
+  </If>
+  <ElseIf "%{REQUEST_URI} =~ m#(/|\.html|\.txt)$#">
+    Header set Cache-Control "public, max-age=0, must-revalidate"
+  </ElseIf>
+  <Else>
+    Header set Cache-Control "public, max-age=86400"
+  </Else>
+</IfModule>
+
+# ---------------------------------------------------------------------------
+# Compression
+# ---------------------------------------------------------------------------
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/css text/javascript application/javascript application/json application/manifest+json image/svg+xml application/xml text/xml
+</IfModule>
