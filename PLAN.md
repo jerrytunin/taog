@@ -3,6 +3,7 @@
 > **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo `https://forgejo.tunin.io/jerrytunin/taog` · `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`)
 > **Ports:** Backend API/SSE/MCP `:8115` · Next.js Studio UI `:8116`
 > **Homelab Domain:** `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf` on `docker-vm`) is configured and returns TLS-trusted `502` until T10 deploys; ports `8115` & `8116` are reserved in `PORTS.md` for T10.
+> **Public website** source for https://taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
 
 ## 1. Overview
 A from-scratch, open-source, self-hosted platform built in **Go** (native high-concurrency scanner, indexer, deduplicator, and integrity healer) and **Next.js + Tailwind CSS v4** (modern unified web UI). It combines and surpasses `sist2` + `Diskover Enterprise` + `Czkawka` + `rmlint` + `Spacedrive` into a single Docker Compose stack:
@@ -73,6 +74,7 @@ taog/
 │       ├── analytics/             # Treemap rollups, 24h/7d/30d snapshot diffs, Hot/Warm/Cold tiering
 │       ├── remediate/             # Protected-path guard, Quarantine, Hardlink, Symlink, Delete, Fix-Ext
 │       └── api/                   # REST handlers, SSE progress broadcaster, MCP JSON-RPC handler
+├── website/  # Public landing page and docs
 └── frontend/
     ├── Dockerfile
     ├── package.json
@@ -105,6 +107,6 @@ taog/
 | **T5** | **Perceptual Media Similarity (`pHash`/`dHash` + Video Keyframes + Audio)** | `backend-specialist` | `clean-code` | **P1** | T2 | **Done** | **IN:** Media files → **OUT:** `backend/internal/dedup/perceptual.go` → **VERIFY:** `go test ./internal/dedup/...` passes |
 | **T6** | **Bit-Rot Scrubber & Self-Healer + Broken File / Bad Extension Inspector** | `backend-specialist` | `clean-code` | **P1** | T3, T4 | **Done** | **IN:** Checksummed files → **OUT:** `backend/internal/health/` → **VERIFY:** `go test ./internal/health/...` verifies bit-rot detection & self-healing |
 | **T7** | **Storage Treemaps, 24h/7d/30d Growth Delta & Hot/Warm/Cold Tiering** | `backend-specialist` | `clean-code` | **P1** | T2, T3 | **Done** | **IN:** Directory sizes & snapshots → **OUT:** `backend/internal/analytics/` → **VERIFY:** `go test ./internal/analytics/...` verifies snapshot delta diffs & age brackets |
-| **T8** | **Safe Remediation Studio, Protected Paths, REST/SSE & MCP Endpoint** | `backend-specialist` | `api-patterns`, `clean-code` | **P1** | T4, T5, T6, T7 | Pending | **IN:** All core engines → **OUT:** `backend/internal/remediate/` & `backend/internal/api/` → **VERIFY:** `go test ./internal/remediate/... ./internal/api/...` passes |
+| **T8** | **Safe Remediation Studio, Protected Paths, REST/SSE & MCP Endpoint** | `backend-specialist` | `api-patterns`, `clean-code` | **P1** | T4, T5, T6, T7 | Done | Six-mode engine in `backend/internal/remediate/`, protected paths and virtual tags, REST execution and SSE reports, and five MCP query tools. |
 | **T9** | **Next.js Unified Web UI (6-Tab Studio)** | `frontend-specialist` | `frontend-design`, `nextjs-react-expert`, `tailwind-patterns` | **P2** | T8 | Scaffolded | **IN:** REST/SSE API → **OUT:** `frontend/src/` → **VERIFY:** `npm run build` succeeds |
 | **T10** | **Docker Compose Deployment, SWAG SSL & Live Homelab Verification** | `devops-engineer` | `homelab-provisioner`, `verify-changes` | **P3** | T9 | Pending | **IN:** Complete repo → **OUT:** Live container stack on `docker-vm` (`192.168.88.102`), SWAG SSL, GitHub + Forgejo synced → **VERIFY:** End-to-end live verification passes |

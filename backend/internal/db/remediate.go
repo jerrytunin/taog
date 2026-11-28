@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	ErrInvalidRemediationText = errors.New("invalid text")
 	// ErrDuplicateProtectedPath is returned when a protected path prefix is already registered.
 	ErrDuplicateProtectedPath = errors.New("protected path already exists")
 	// ErrDuplicateTag is returned when a tag with the same name (case-insensitive) already exists.
@@ -44,10 +45,10 @@ func isUniqueViolation(err error) bool {
 
 func validText(field, v string) error {
 	if strings.TrimSpace(v) == "" {
-		return fmt.Errorf("%s is required", field)
+		return fmt.Errorf("%w: %s is required", ErrInvalidRemediationText, field)
 	}
 	if strings.ContainsRune(v, 0) {
-		return fmt.Errorf("%s must not contain NUL", field)
+		return fmt.Errorf("%w: %s must not contain NUL", ErrInvalidRemediationText, field)
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ backend/server
 backend/taog
 *.out
 *.exe
+*.test
 
 # SQLite & runtime data
 *.db

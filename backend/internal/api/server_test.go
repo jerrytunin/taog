@@ -19,7 +19,7 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatalf("db.Open() failed: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return NewServer(config.Config{CORSOrigin: "*"}, store)
+	return NewServer(config.Config{CORSOrigin: "*", QuarantineDir: t.TempDir()}, store)
 }
 
 func TestHealthAndStatsEndpoints(t *testing.T) {

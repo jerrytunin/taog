@@ -7,6 +7,7 @@ import (
 	"github.com/jerrytunin/taog/internal/analytics"
 	"github.com/jerrytunin/taog/internal/dedup"
 	"github.com/jerrytunin/taog/internal/health"
+	"github.com/jerrytunin/taog/internal/remediate"
 	"github.com/jerrytunin/taog/internal/scanner"
 	"net/http"
 	"strings"
@@ -21,30 +22,33 @@ const serviceVersion = "0.1.0-alpha"
 
 // Server serves Taog REST, SSE, and MCP JSON-RPC endpoints.
 type Server struct {
-	hub       *EventHub
-	scans     sync.Map
-	scanner   scanner.Scanner
-	exact     *dedup.ExactEngine
-	folders   *dedup.FolderEngine
-	media     *dedup.PerceptualEngine
-	scrubber  *health.Scrubber
-	inspector *health.Inspector
-	treemap   *analytics.TreemapEngine
-	growth    *analytics.GrowthEngine
-	tiers     *analytics.TieringEngine
-	cfg       config.Config
-	store     *db.Store
-	mux       *http.ServeMux
+	remediator *remediate.Engine
+	hub        *EventHub
+	scans      sync.Map
+	scanner    scanner.Scanner
+	exact      *dedup.ExactEngine
+	folders    *dedup.FolderEngine
+	media      *dedup.PerceptualEngine
+	scrubber   *health.Scrubber
+	inspector  *health.Inspector
+	treemap    *analytics.TreemapEngine
+	growth     *analytics.GrowthEngine
+	tiers      *analytics.TieringEngine
+	cfg        config.Config
+	store      *db.Store
+	mux        *http.ServeMux
 }
 
 // NewServer constructs an HTTP handler wired to the provided Config and Store.
 func NewServer(cfg config.Config, store *db.Store) *Server {
+	scrubber := health.NewScrubber(store, cfg.ScanConcurrency)
 	s := &Server{
 		cfg: cfg, hub: NewEventHub(), scanner: scanner.NewDefaultEngine(store, cfg.ThumbDir, cfg.ScanConcurrency),
 		exact: dedup.NewExactEngine(store, cfg.ScanConcurrency), folders: dedup.NewFolderEngine(store),
 		media:    dedup.NewPerceptualEngine(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
-		scrubber: health.NewScrubber(store, cfg.ScanConcurrency), inspector: health.NewInspector(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
-		treemap: analytics.NewTreemapEngine(store), growth: analytics.NewGrowthEngine(store), tiers: analytics.NewTieringEngine(store),
+		scrubber: scrubber, inspector: health.NewInspector(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
+		remediator: remediate.NewEngine(store, scrubber, cfg.QuarantineDir),
+		treemap:    analytics.NewTreemapEngine(store), growth: analytics.NewGrowthEngine(store), tiers: analytics.NewTieringEngine(store),
 		store: store,
 		mux:   http.NewServeMux(),
 	}
@@ -74,6 +78,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routes() {
 	s.engineRoutes()
+	s.remediateRoutes()
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	s.mux.HandleFunc("GET /api/v1/sources", s.handleListSources)

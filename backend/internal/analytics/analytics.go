@@ -2,11 +2,11 @@ package analytics
 
 // TreemapNode represents a hierarchical directory node for storage visualization.
 type TreemapNode struct {
-	Name       string         `json:"name"`
-	Path       string         `json:"path"`
-	TotalBytes int64          `json:"total_bytes"`
-	FileCount  int64          `json:"file_count"`
-	Children   []TreemapNode  `json:"children,omitempty"`
+	Name       string        `json:"name"`
+	Path       string        `json:"path"`
+	TotalBytes int64         `json:"total_bytes"`
+	FileCount  int64         `json:"file_count"`
+	Children   []TreemapNode `json:"children,omitempty"`
 }
 
 // GrowthDelta summarizes directory size changes between two scan snapshots.
