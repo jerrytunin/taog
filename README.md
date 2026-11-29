@@ -66,7 +66,7 @@ npm run dev
 - [x] **T6:** Bit-rot scrubber & 1-click self-healer + broken file inspector
 - [x] **T7:** Storage treemaps, 24h/7d/30d growth delta & Hot/Warm/Cold tiering
 - [x] **T8:** Safe remediation studio, protected paths & full MCP tools
-- [ ] **T9:** Full live wiring across all 6 Next.js studio tabs
+- [x] **T9:** Full live wiring across all 6 Next.js studio tabs
 - [ ] **T10:** Homelab Docker Compose deployment on `docker-vm` & SWAG SSL
 
 ## License
