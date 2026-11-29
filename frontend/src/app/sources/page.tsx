@@ -1,17 +1,51 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { ProtectedPathsPanel } from "@/components/sources/ProtectedPathsPanel";
+import { TagsPanel } from "@/components/sources/TagsPanel";
 import {
   createSource,
   fetchSources,
+  formatBytes,
+  formatDate,
+  formatRelativeAge,
+  triggerScan,
+  type ScanProgressEvent,
   type SourceItem,
 } from "@/lib/api";
+import { useTaogEvents, type TaogEventEntry } from "@/lib/sse";
+
+const input = "w-full rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2 font-mono text-xs text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none";
+const rowButton = "cursor-pointer rounded border px-2.5 py-1 font-mono text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-40";
+
+type ScanRequest = { state: "pending" } | { state: "queued" } | { state: "error"; message: string };
+
+function ScanProgress({ scan }: { scan: ScanProgressEvent }) {
+  return (
+    <div className="space-y-1.5 font-mono text-[11px] tabular-nums">
+      <div className="relative h-1.5 overflow-hidden rounded-full bg-[#242927]" role="progressbar" aria-label={`Scanning source ${scan.source_id}`} aria-valuetext={`${scan.files_visited} files visited`}>
+        <div className="absolute inset-y-0 left-0 w-1/3 animate-pulse rounded-full bg-[#f59e0b]" />
+        <div className="absolute inset-0 animate-pulse bg-[#f59e0b]/20" />
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+        <span className="text-[#f59e0b]">Scanning…</span>
+        <span><span className="text-[#f3f2ed]">{scan.files_visited.toLocaleString()}</span> visited</span>
+        <span><span className="text-[#10b981]">{scan.files_indexed.toLocaleString()}</span> indexed</span>
+        <span><span className="text-[#ef4444]">{scan.files_deleted.toLocaleString()}</span> deleted</span>
+        <span><span className="text-[#06b6d4]">{formatBytes(scan.bytes_visited)}</span> read</span>
+        {scan.errors > 0 && <span className="text-[#ef4444]">{scan.errors.toLocaleString()} errors</span>}
+      </div>
+      {scan.current_path && <p className="truncate text-[#8b948f]" title={scan.current_path}>{scan.current_path}</p>}
+    </div>
+  );
+}
 
 export default function SourcesPage() {
   const [sources, setSources] = useState<SourceItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [scanRequests, setScanRequests] = useState<Record<number, ScanRequest>>({});
 
   const [name, setName] = useState("");
   const [host, setHost] = useState("");
@@ -20,8 +54,7 @@ export default function SourcesPage() {
   const [cronSchedule, setCronSchedule] = useState("0 2 * * *");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
-  async function loadSources() {
-    setLoading(true);
+  const loadSources = useCallback(async () => {
     try {
       const res = await fetchSources();
       setSources(res.sources);
@@ -31,11 +64,39 @@ export default function SourcesPage() {
     } finally {
       setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    void loadSources();
   }, []);
+
+  useEffect(() => { void loadSources(); }, [loadSources]);
+
+  const onEvent = useCallback((entry: TaogEventEntry) => {
+    if (entry.event !== "scan_complete") return;
+    const payload = entry.payload as { source_id?: unknown } | null;
+    if (payload && typeof payload.source_id === "number") {
+      const id = payload.source_id;
+      setScanRequests((previous) => {
+        if (!(id in previous)) return previous;
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+    }
+    void loadSources();
+  }, [loadSources]);
+  const { status, activeScans } = useTaogEvents({ onEvent, maxEntries: 0 });
+
+  async function startScan(src: SourceItem) {
+    if (activeScans[src.id] || scanRequests[src.id]?.state === "pending") return;
+    setScanRequests((previous) => ({ ...previous, [src.id]: { state: "pending" } }));
+    try {
+      await triggerScan(src.id);
+      setScanRequests((previous) => ({ ...previous, [src.id]: { state: "queued" } }));
+    } catch (err) {
+      setScanRequests((previous) => ({
+        ...previous,
+        [src.id]: { state: "error", message: err instanceof Error ? err.message : "Failed to start scan" },
+      }));
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -46,192 +107,183 @@ export default function SourcesPage() {
         name: name.trim(),
         host: host.trim(),
         root_path: rootPath.trim(),
-        io_concurrency: Number(ioConcurrency) || 2,
+        io_concurrency: Math.min(32, Math.max(1, Number(ioConcurrency) || 2)),
         cron_schedule: cronSchedule.trim(),
       });
-      setSources((prev) =>
-        [...prev, created].sort((a, b) => a.name.localeCompare(b.name)),
-      );
+      setSources((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
       setName("");
       setHost("");
       setRootPath("");
-      setFeedback({ type: "ok", text: `Registered source "${created.name}".` });
+      setFeedback({ type: "ok", text: `Registered source "${created.name}". Use Scan Now to index it.` });
     } catch (err) {
-      setFeedback({
-        type: "err",
-        text: err instanceof Error ? err.message : "Failed to register source",
-      });
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Failed to register source" });
     } finally {
       setSubmitting(false);
     }
   }
 
+  const scanningCount = Object.keys(activeScans).length;
+
   return (
     <div className="space-y-6">
-      <section className="border border-[#242927] bg-[#131615] rounded-md p-5">
-        <p className="font-mono text-[11px] uppercase tracking-widest text-[#f59e0b]">
-          Tab 06 // Mounts, Protected Paths & Schedules
-        </p>
-        <h1 className="text-xl font-semibold tracking-tight mt-1">
-          Storage Sources & Scan Schedules
-        </h1>
-        <p className="text-sm text-[#8b948f] mt-2">
-          Register Unraid shares and mounted Linux/Windows host trees with per-mount I/O concurrency limits.
-        </p>
+      <section className="rounded-md border border-[#242927] bg-[#131615] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="font-mono text-[11px] uppercase tracking-widest text-[#f59e0b]">
+              Tab 06 // Sources, Protected Paths & Virtual Tags
+            </p>
+            <h1 className="mt-1 text-xl font-semibold tracking-tight">Storage Sources & Remediation Guards</h1>
+            <p className="mt-2 text-sm text-[#8b948f]">
+              Register Unraid shares and mounted Linux/Windows host trees, trigger live scans, and fence off paths and tagged files from destructive remediation.
+            </p>
+          </div>
+          <span className={`whitespace-nowrap rounded border px-2 py-1 font-mono text-[11px] ${
+            status === "connected" ? "border-[#10b981]/40 text-[#10b981]" :
+            status === "connecting" ? "border-[#f59e0b]/40 text-[#f59e0b]" :
+            "border-[#ef4444]/40 text-[#ef4444]"
+          }`}>
+            {status === "connected" ? `SSE LIVE · ${scanningCount} scanning` : status === "connecting" ? "SSE CONNECTING" : "SSE OFFLINE"}
+          </span>
+        </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <form
-          onSubmit={handleSubmit}
-          className="border border-[#242927] bg-[#131615] rounded-md p-5 space-y-4"
-        >
-          <h2 className="font-mono text-xs uppercase tracking-widest text-[#f3f2ed]">
-            Add Scan Source
-          </h2>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <form onSubmit={handleSubmit} className="space-y-4 rounded-md border border-[#242927] bg-[#131615] p-5">
+          <h2 className="font-mono text-xs uppercase tracking-widest text-[#f3f2ed]">Add Scan Source</h2>
 
           <label className="block space-y-1">
-            <span className="font-mono text-[11px] uppercase text-[#8b948f]">
-              Source Name
-            </span>
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="unraid-automotive"
-              className="w-full bg-[#0b0d0c] border border-[#242927] focus:border-[#f59e0b] focus:outline-none rounded px-3 py-2 text-xs font-mono text-[#f3f2ed]"
-            />
+            <span className="font-mono text-[11px] uppercase text-[#8b948f]">Source Name *</span>
+            <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="unraid-automotive" className={input} />
           </label>
 
           <label className="block space-y-1">
-            <span className="font-mono text-[11px] uppercase text-[#8b948f]">
-              Host
-            </span>
-            <input
-              required
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-              placeholder="docker-vm.local"
-              className="w-full bg-[#0b0d0c] border border-[#242927] focus:border-[#f59e0b] focus:outline-none rounded px-3 py-2 text-xs font-mono text-[#f3f2ed]"
-            />
+            <span className="font-mono text-[11px] uppercase text-[#8b948f]">Host *</span>
+            <input required value={host} onChange={(e) => setHost(e.target.value)} placeholder="docker-vm.local" className={input} />
           </label>
 
           <label className="block space-y-1">
-            <span className="font-mono text-[11px] uppercase text-[#8b948f]">
-              Root Path
-            </span>
-            <input
-              required
-              value={rootPath}
-              onChange={(e) => setRootPath(e.target.value)}
-              placeholder="/mnt/automotive"
-              className="w-full bg-[#0b0d0c] border border-[#242927] focus:border-[#f59e0b] focus:outline-none rounded px-3 py-2 text-xs font-mono text-[#f3f2ed]"
-            />
+            <span className="font-mono text-[11px] uppercase text-[#8b948f]">Root Path *</span>
+            <input required value={rootPath} onChange={(e) => setRootPath(e.target.value)} placeholder="/mnt/automotive" className={input} />
           </label>
 
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
-              <span className="font-mono text-[11px] uppercase text-[#8b948f]">
-                I/O Workers
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={32}
-                value={ioConcurrency}
-                onChange={(e) => setIoConcurrency(e.target.value)}
-                className="w-full bg-[#0b0d0c] border border-[#242927] focus:border-[#f59e0b] focus:outline-none rounded px-3 py-2 text-xs font-mono text-[#f3f2ed]"
-              />
+              <span className="font-mono text-[11px] uppercase text-[#8b948f]">I/O Workers</span>
+              <input type="number" min={1} max={32} value={ioConcurrency} onChange={(e) => setIoConcurrency(e.target.value)} className={input} />
             </label>
-
             <label className="block space-y-1">
-              <span className="font-mono text-[11px] uppercase text-[#8b948f]">
-                Cron Schedule
-              </span>
-              <input
-                value={cronSchedule}
-                onChange={(e) => setCronSchedule(e.target.value)}
-                placeholder="0 2 * * *"
-                className="w-full bg-[#0b0d0c] border border-[#242927] focus:border-[#f59e0b] focus:outline-none rounded px-3 py-2 text-xs font-mono text-[#f3f2ed]"
-              />
+              <span className="font-mono text-[11px] uppercase text-[#8b948f]">Cron Schedule</span>
+              <input value={cronSchedule} onChange={(e) => setCronSchedule(e.target.value)} placeholder="0 2 * * *" className={input} />
             </label>
           </div>
 
           {feedback && (
-            <div
-              className={`rounded px-3 py-2 font-mono text-xs border ${
-                feedback.type === "ok"
-                  ? "border-[#10b981]/40 bg-[#10b981]/10 text-[#10b981]"
-                  : "border-[#ef4444]/40 bg-[#ef4444]/10 text-[#ef4444]"
-              }`}
-            >
+            <p role={feedback.type === "err" ? "alert" : "status"}
+              className={`rounded border px-3 py-2 font-mono text-xs ${feedback.type === "ok" ? "border-[#10b981]/40 bg-[#10b981]/10 text-[#10b981]" : "border-[#ef4444]/40 bg-[#ef4444]/10 text-[#ef4444]"}`}>
               {feedback.text}
-            </div>
+            </p>
           )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full py-2.5 rounded bg-[#f59e0b] text-[#0b0d0c] font-mono text-xs font-semibold uppercase tracking-wider hover:bg-[#f59e0b]/90 disabled:opacity-50 transition-colors cursor-pointer"
-          >
+          <button type="submit" disabled={submitting}
+            className="w-full cursor-pointer rounded bg-[#f59e0b] py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-[#0b0d0c] transition-colors hover:bg-[#f59e0b]/90 disabled:opacity-50">
             {submitting ? "Saving..." : "Register Source"}
           </button>
         </form>
 
-        <div className="lg:col-span-2 border border-[#242927] bg-[#131615] rounded-md overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#242927] flex items-center justify-between">
-            <h2 className="font-mono text-xs uppercase tracking-widest text-[#f3f2ed]">
+        <section aria-labelledby="sources-heading" className="overflow-hidden rounded-md border border-[#242927] bg-[#131615] lg:col-span-2">
+          <div className="flex items-center justify-between border-b border-[#242927] px-5 py-3.5">
+            <h2 id="sources-heading" className="font-mono text-xs uppercase tracking-widest text-[#f3f2ed]">
               Registered Sources ({sources.length})
             </h2>
-            <button
-              type="button"
-              onClick={() => void loadSources()}
-              className="font-mono text-[11px] text-[#f59e0b] hover:underline cursor-pointer"
-            >
-              Refresh
+            <button type="button" onClick={() => void loadSources()} className="cursor-pointer font-mono text-[11px] text-[#f59e0b] hover:underline">
+              Refresh All
             </button>
           </div>
 
           {error ? (
-            <div className="p-5 font-mono text-xs text-[#ef4444]">
-              Unable to query /api/v1/sources ({error}).
-            </div>
+            <p role="alert" className="p-5 font-mono text-xs text-[#ef4444]">Unable to query /api/v1/sources ({error}).</p>
           ) : loading ? (
-            <div className="p-5 font-mono text-xs text-[#8b948f]">
-              Loading sources...
-            </div>
+            <p role="status" className="p-5 font-mono text-xs text-[#8b948f]">Loading sources...</p>
           ) : sources.length === 0 ? (
-            <div className="p-8 text-center font-mono text-xs text-[#8b948f]">
+            <p className="p-8 text-center font-mono text-xs text-[#8b948f]">
               No storage sources registered yet. Use the form on the left to add your first mount.
-            </div>
+            </p>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-[#242927] bg-[#0b0d0c] font-mono text-[11px] uppercase tracking-wider text-[#8b948f]">
-                    <th className="py-2.5 px-4">Name</th>
-                    <th className="py-2.5 px-4">Host</th>
-                    <th className="py-2.5 px-4">Root Path</th>
-                    <th className="py-2.5 px-4">Workers</th>
-                    <th className="py-2.5 px-4">Cron</th>
+                    <th scope="col" className="px-4 py-2.5">Name</th>
+                    <th scope="col" className="px-4 py-2.5">Host / Root</th>
+                    <th scope="col" className="px-4 py-2.5">Workers</th>
+                    <th scope="col" className="px-4 py-2.5">Cron</th>
+                    <th scope="col" className="px-4 py-2.5">Last Scan</th>
+                    <th scope="col" className="px-4 py-2.5 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#242927] font-mono text-xs">
-                  {sources.map((src) => (
-                    <tr key={src.id} className="hover:bg-[#0b0d0c]/60">
-                      <td className="py-2.5 px-4 text-[#f59e0b]">{src.name}</td>
-                      <td className="py-2.5 px-4 text-[#f3f2ed]">{src.host}</td>
-                      <td className="py-2.5 px-4 text-[#8b948f]">{src.root_path}</td>
-                      <td className="py-2.5 px-4 tabular-nums">{src.io_concurrency}</td>
-                      <td className="py-2.5 px-4 text-[#8b948f]">
-                        {src.cron_schedule || "manual"}
-                      </td>
-                    </tr>
-                  ))}
+                <tbody className="font-mono text-xs">
+                  {sources.map((src) => {
+                    const scan = activeScans[src.id];
+                    const scanRequest = scanRequests[src.id];
+                    const busy = !!scan || scanRequest?.state === "pending";
+                    return (
+                      <Fragment key={src.id}>
+                        <tr className={`border-t border-[#242927] align-top hover:bg-[#0b0d0c]/60 ${scan ? "bg-[#f59e0b]/5" : ""}`}>
+                          <td className="px-4 py-2.5">
+                            <span className="text-[#f59e0b]">{src.name}</span>
+                            {!src.enabled && <span className="ml-2 rounded border border-[#242927] px-1 text-[10px] uppercase text-[#8b948f]">disabled</span>}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="text-[#f3f2ed]">{src.host}</div>
+                            <div className="break-all text-[#8b948f]">{src.root_path}</div>
+                          </td>
+                          <td className="px-4 py-2.5 tabular-nums">{src.io_concurrency}</td>
+                          <td className="px-4 py-2.5 text-[#8b948f]">{src.cron_schedule || "manual"}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5">
+                            {src.last_scan_at ? (
+                              <time dateTime={src.last_scan_at} title={formatDate(src.last_scan_at)} className="text-[#f3f2ed]">
+                                {formatRelativeAge(src.last_scan_at)}
+                              </time>
+                            ) : <span className="text-[#8b948f]">never</span>}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex justify-end gap-1.5">
+                              <button type="button" onClick={() => void startScan(src)} disabled={busy}
+                                className={`${rowButton} border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10`}>
+                                {scan ? "Scanning…" : scanRequest?.state === "pending" ? "Starting…" : "Scan Now"}
+                              </button>
+                              <button type="button" onClick={() => void loadSources()}
+                                className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#8b948f] hover:text-[#f3f2ed]`}>
+                                Refresh
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        {(scan || scanRequest?.state === "queued" || scanRequest?.state === "error") && (
+                          <tr className={scan ? "bg-[#f59e0b]/5" : ""}>
+                            <td colSpan={6} className="px-4 pb-3 pt-0">
+                              {scan ? <ScanProgress scan={scan} />
+                                : scanRequest?.state === "error" ? (
+                                  <p role="alert" className="text-[11px] text-[#ef4444]">Scan failed to start: {scanRequest.message}</p>
+                                ) : (
+                                  <p role="status" className="text-[11px] text-[#06b6d4]">Scan queued — waiting for walker progress events…</p>
+                                )}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
-        </div>
+        </section>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <ProtectedPathsPanel />
+        <TagsPanel />
       </div>
     </div>
   );
