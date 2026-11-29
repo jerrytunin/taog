@@ -1,29 +1,109 @@
-export default function MediaPage() {
-  return (
-    <div className="space-y-6">
-      <section className="border border-[#242927] bg-[#131615] rounded-md p-5">
-        <p className="font-mono text-[11px] uppercase tracking-widest text-[#f59e0b]">
-          Tab 04 // Perceptual Media Studio
-        </p>
-        <h1 className="text-xl font-semibold tracking-tight mt-1">
-          Perceptual Image, Video & Audio Similarity + Filmstrip Previews
-        </h1>
-        <p className="text-sm text-[#8b948f] mt-2">
-          Detects resized, cropped, or re-encoded media across mounts using 64-bit{" "}
-          <span className="font-mono text-[#f3f2ed]">dHash / pHash</span> (Hamming distance &le; 8) and{" "}
-          <span className="font-mono text-[#f3f2ed]">ffmpeg</span> 4-frame hover filmstrips.
-        </p>
-      </section>
+﻿"use client";
 
-      <section className="border border-dashed border-[#242927] bg-[#131615]/50 rounded-md p-8 text-center space-y-2">
-        <p className="font-mono text-xs uppercase tracking-widest text-[#8b948f]">
-          No Perceptual Media Clusters Indexed Yet (Task T5)
-        </p>
-        <p className="text-sm text-[#8b948f] max-w-xl mx-auto">
-          WebP thumbnails and 4-frame video sprite sheets are written to{" "}
-          <span className="font-mono text-[#f3f2ed]">TAOG_THUMB_DIR</span> during media scans.
-        </p>
-      </section>
-    </div>
-  );
+import { useEffect, useState } from "react";
+import { RemediationModal } from "@/components/RemediationModal";
+import { fetchMediaSimilar, fetchSources, formatBytes, runMediaSimilar, thumbUrl,
+  type FileRecord, type MediaSimilarResponse, type PerceptualCluster, type SourceItem } from "@/lib/api";
+
+const button = "rounded border border-[#242927] bg-[#131615] px-3 py-2 text-sm hover:border-[#8b948f] disabled:opacity-40 aria-pressed:border-[#f59e0b] aria-pressed:text-[#f59e0b]";
+const panel = "space-y-4 rounded-md border border-[#242927] bg-[#131615] p-5";
+const types = ["image", "video", "audio"] as const;
+type MediaType = typeof types[number];
+type Selection = { keep: FileRecord; targets: FileRecord[] };
+
+function Preview({ file, type }: { file: FileRecord; type: MediaType }) {
+  const src = thumbUrl(file.thumb_path);
+  const [broken, setBroken] = useState("");
+  return <div className="relative grid h-32 place-items-center overflow-hidden rounded bg-[#0b0d0c]">
+    {src && src !== broken && type !== "audio" ? <>
+      {/* Thumbnails are backend-generated WebP assets on the configured API host. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={file.filename} className="h-full w-full object-contain" onError={() => setBroken(src)} />
+      {type === "video" && <span className="absolute bottom-1 right-1 bg-[#0b0d0c] px-2 font-mono text-xs text-[#06b6d4]">FILMSTRIP</span>}
+    </> : <div className="text-center font-mono"><strong>{file.ext.toUpperCase() || "FILE"}</strong>
+      <div className="text-xs text-[#8b948f]">{file.magic_mime || "Unknown MIME"}</div></div>}
+  </div>;
+}
+
+function Cluster({ cluster, files, type, distance, onSelect }: {
+  cluster: PerceptualCluster; files: MediaSimilarResponse["files"]; type: MediaType;
+  distance: number; onSelect: (selection: Selection) => void;
+}) {
+  const [keepId, setKeepId] = useState(cluster.anchor_file_id);
+  const [selected, setSelected] = useState<number[]>([]);
+  const members = cluster.file_ids.map(id => files[id]).filter(Boolean);
+  const targets = members.filter(file => file.id !== keepId && selected.includes(file.id));
+  const complete = members.length === cluster.file_ids.length;
+  return <article className={panel}>
+    <header className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="break-all font-semibold">{files[cluster.anchor_file_id]?.filename || `File #${cluster.anchor_file_id}`}</h2>
+      <span className="rounded bg-[#242927] px-2 py-1 font-mono text-xs">{type === "audio" ? "Audio Duration/Tag Match" : `Hamming Distance ≤ ${distance}`}</span>
+      <span className="text-sm text-[#8b948f]">{cluster.file_ids.length} members · {complete ? formatBytes(members.reduce((sum, f) => sum + f.size_bytes, 0)) : "Size unavailable"}</span>
+    </header>
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{cluster.file_ids.map(id => {
+      const file = files[id];
+      if (!file) return <p key={id}>File #{id} unavailable</p>;
+      return <div key={id} className="min-w-0 space-y-2 rounded border border-[#242927] p-3">
+        <Preview file={file} type={type} />
+        {id === cluster.anchor_file_id && <span className="font-mono text-xs text-[#f59e0b]">ANCHOR</span>}
+        <h3 className="break-all font-semibold">{file.filename}</h3>
+        <p className="break-all font-mono text-xs text-[#8b948f]">{file.rel_path}</p>
+        <p className="text-xs">{formatBytes(file.size_bytes)} · {file.magic_mime || "Unknown MIME"}</p>
+        <div className="flex flex-wrap gap-4 text-sm accent-[#f59e0b]">
+          <label><input type="radio" name={`keep-${cluster.anchor_file_id}`} checked={id === keepId} onChange={() => {
+            setKeepId(id); setSelected(previous => previous.filter(target => target !== id));
+          }} /> Keep File</label>
+          <label><input type="checkbox" disabled={keepId === id} checked={selected.includes(id)}
+            onChange={e => setSelected(e.target.checked ? [...selected, id] : selected.filter(target => target !== id))} /> Target</label>
+        </div>
+      </div>;
+    })}</div>
+    <button className={button} disabled={!complete || !files[keepId] || !targets.length}
+      onClick={() => onSelect({ keep: files[keepId], targets })}>Remediate Selected ({targets.length})</button>
+  </article>;
+}
+
+export default function MediaPage() {
+  const [type, setType] = useState<MediaType>("image");
+  const [distance, setDistance] = useState(8);
+  const [source, setSource] = useState<number>();
+  const [sources, setSources] = useState<SourceItem[]>([]);
+  const [data, setData] = useState<MediaSimilarResponse | null>(null);
+  const [revision, refresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [selection, setSelection] = useState<Selection | null>(null);
+  useEffect(() => { fetchSources().then(r => setSources(r.sources)).catch(e => setNotice(String(e))); }, []);
+  useEffect(() => {
+    let active = true;
+    setData(null); setError("");
+    fetchMediaSimilar(type, distance, source).then(r => { if (active) setData(r); })
+      .catch(e => { if (active) setError(String(e)); });
+    return () => { active = false; };
+  }, [type, distance, source, revision]);
+  async function index() {
+    setBusy(true); setNotice("");
+    try {
+      const r = await runMediaSimilar(source);
+      setNotice(`Indexed ${r.indexed} · Skipped ${r.skipped}`); refresh(v => v + 1);
+    } catch (e) { setNotice(String(e)); } finally { setBusy(false); }
+  }
+  return <div className="space-y-5 text-[#f3f2ed]">
+    <section className={panel}><h1 className="text-2xl font-semibold">Perceptual Media Studio</h1>
+      <div className="flex flex-wrap items-center gap-3">
+        <div role="group" aria-label="Media type">{types.map(t => <button key={t} className={button} aria-pressed={type === t} onClick={() => setType(t)}>{t}</button>)}</div>
+        <select aria-label="Source" className={button} disabled={busy} value={source ?? ""} onChange={e => setSource(Number(e.target.value) || undefined)}>
+          <option value="">All Sources</option>{sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+        {type !== "audio" && <label className="grid text-xs">Hamming distance · {distance}
+          <input type="range" className="accent-[#f59e0b]" min="0" max="16" value={distance} onChange={e => setDistance(Number(e.target.value))} /></label>}
+        <button className={button} disabled={busy} onClick={index}>{busy ? "Indexing…" : "Index Media Hashes"}</button>
+      </div>{notice && <p role="status">{notice}</p>}
+    </section>
+    {error ? <p role="alert" className="text-[#ef4444]">{error}</p> : !data ? <p role="status">Loading clusters…</p> :
+      data.clusters.length === 0 ? <p>No matching clusters.</p> : data.clusters.map(c =>
+        <Cluster key={c.anchor_file_id} cluster={c} files={data.files} type={type} distance={distance} onSelect={setSelection} />)}
+    {selection && <RemediationModal open title="Remediate selected media" keepFile={selection.keep} targets={selection.targets}
+      onClose={() => setSelection(null)} onCompleted={() => refresh(v => v + 1)} />}
+  </div>;
 }
