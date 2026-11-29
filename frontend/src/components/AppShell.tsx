@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { fetchHealth, type HealthResponse } from "@/lib/api";
+import { fetchHealth, formatBytes, type HealthResponse } from "@/lib/api";
+
+import { useTaogEvents } from "@/lib/sse";
 
 const NAV_TABS = [
   { href: "/", label: "Search", code: "01" },
@@ -45,6 +47,8 @@ function TaogHornMark() {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const { status, activeScans } = useTaogEvents({ maxEntries: 0 });
+  const scans = Object.values(activeScans);
   const pathname = usePathname();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
@@ -115,6 +119,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   ? `SQLITE ${health.db.toUpperCase()} · OK`
                   : "CONNECTING"}
             </span>
+            <span className={`whitespace-nowrap rounded border px-2 py-1 ${
+              status === "connected" ? "border-[#10b981]/40 text-[#10b981]" :
+              status === "connecting" ? "border-[#f59e0b]/40 text-[#f59e0b]" :
+              "border-[#ef4444]/40 text-[#ef4444]"
+            }`}>
+              {status === "connected" ? "SSE LIVE" : status === "connecting" ? "SSE WAIT" : "SSE OFF"}
+            </span>
           </div>
         </div>
 
@@ -147,6 +158,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </div>
         </nav>
+        {scans.length > 0 && (
+          <section aria-label="Active scan telemetry" className="border-t border-[#242927]">
+            <div className="mx-auto max-w-7xl px-4 py-2 sm:px-6">
+              {scans.map(scan => (
+                <div key={scan.source_id} className="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums">
+                  <span className="text-[#f59e0b]">Scanning source {scan.source_id}</span>
+                  <span>{scan.files_visited} visited</span>
+                  <span>{scan.files_indexed} indexed</span>
+                  <span>{formatBytes(scan.bytes_visited)} visited</span>
+                  <span className="min-w-0 truncate text-[#8b948f]" title={scan.current_path}>{scan.current_path}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">

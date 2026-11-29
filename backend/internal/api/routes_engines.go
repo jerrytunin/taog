@@ -30,6 +30,8 @@ func respond(w http.ResponseWriter, v any, err error) {
 		switch {
 		case errors.As(err, &invalid):
 			writeError(w, 400, err.Error())
+		case errors.Is(err, db.ErrFileNotFound):
+			writeError(w, 404, "file not found")
 		case errors.Is(err, db.ErrBitRotEventNotFound):
 			writeError(w, 404, "event not found")
 		case errors.Is(err, health.ErrAlreadyHealed), errors.Is(err, health.ErrNoHealthyDuplicate), errors.Is(err, health.ErrTargetChanged):
@@ -46,7 +48,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 func (s *Server) engineRoutes() {
 	s.mux.HandleFunc("POST /api/v1/sources/{id}/scan", s.scan)
 	s.mux.HandleFunc("GET /api/v1/thumbs/{shard}/{file}", s.thumb)
-	for _, pattern := range []string{"GET /search", "POST /dedup/exact/run", "GET /dedup/exact", "POST /dedup/folders/run", "GET /dedup/folders", "POST /media/similar/run", "GET /media/similar", "POST /integrity/scrub", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "POST /integrity/inspect", "GET /integrity/issues", "GET /analytics/treemap", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
+	for _, pattern := range []string{"GET /files/{id}", "GET /search", "POST /dedup/exact/run", "GET /dedup/exact", "POST /dedup/folders/run", "GET /dedup/folders", "POST /media/similar/run", "GET /media/similar", "POST /integrity/scrub", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "POST /integrity/inspect", "GET /integrity/issues", "GET /analytics/treemap", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
 		method, path, _ := strings.Cut(pattern, " ")
 		s.mux.HandleFunc(method+" /api/v1"+path, func(w http.ResponseWriter, r *http.Request) { v, err := s.operation(r, path); respond(w, v, err) })
 	}
@@ -123,6 +125,12 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		source = n
 	}
 	switch path {
+	case "/files/{id}":
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			return nil, badInput("invalid file ID")
+		}
+		return s.store.GetFileByID(ctx, id)
 	case "/search":
 		limit := 50
 		if q.Has("limit") {
@@ -180,7 +188,18 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 			dist = n
 		}
 		groups, err := s.media.FindSimilarMedia(ctx, kind, source, dist)
-		return object{"clusters": groups}, err
+		if err != nil {
+			return nil, err
+		}
+		ids := make(map[int64]struct{})
+		for _, group := range groups {
+			ids[group.AnchorFileID] = struct{}{}
+			for _, id := range group.FileIDs {
+				ids[id] = struct{}{}
+			}
+		}
+		files, err := s.referencedFiles(ctx, ids)
+		return object{"clusters": groups, "files": files}, err
 	case "/integrity/scrub":
 		report, err := s.scrubber.Scrub(ctx, source)
 		for _, ev := range report.Events {
@@ -192,7 +211,18 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		return report, err
 	case "/integrity/bitrot":
 		rows, err := s.scrubber.ListEvents(ctx, q.Get("status"))
-		return object{"events": rows}, err
+		if err != nil {
+			return nil, err
+		}
+		ids := make(map[int64]struct{})
+		for _, row := range rows {
+			ids[row.FileID] = struct{}{}
+			if row.HealedFromFileID != nil {
+				ids[*row.HealedFromFileID] = struct{}{}
+			}
+		}
+		files, err := s.referencedFiles(ctx, ids)
+		return object{"events": rows, "files": files}, err
 	case "/integrity/bitrot/{id}/heal":
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id < 1 {
@@ -210,7 +240,15 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		rows, err := s.inspector.ListIssues(ctx, source)
 		return object{"issues": rows}, err
 	case "/analytics/treemap":
-		return s.treemap.BuildTreemap(ctx, analytics.TreemapOptions{SourceID: source})
+		opts := analytics.TreemapOptions{SourceID: source, RootPath: q.Get("root_path")}
+		if q.Has("max_depth") {
+			depth, err := strconv.Atoi(q.Get("max_depth"))
+			if err != nil || depth < 1 || depth > 8 {
+				return nil, badInput("invalid max_depth")
+			}
+			opts.MaxDepth = depth
+		}
+		return s.treemap.BuildTreemap(ctx, opts)
 	case "/analytics/snapshots":
 		n, err := s.growth.CaptureSnapshot(ctx, source, time.Now())
 		return object{"snapshots": n}, err
@@ -226,4 +264,19 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 	default:
 		return s.tiers.ComputeTiers(ctx, source)
 	}
+}
+
+func (s *Server) referencedFiles(ctx context.Context, ids map[int64]struct{}) (map[int64]db.FileRecord, error) {
+	files := make(map[int64]db.FileRecord, len(ids))
+	for id := range ids {
+		file, err := s.store.GetFileByID(ctx, id)
+		if errors.Is(err, db.ErrFileNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[id] = file
+	}
+	return files, nil
 }

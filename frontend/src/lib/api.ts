@@ -1,5 +1,7 @@
 export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8115";
+  process.env.NEXT_PUBLIC_API_URL !== undefined
+    ? process.env.NEXT_PUBLIC_API_URL.replace(/\/+$/, "")
+    : "http://localhost:8115";
 
 export interface HealthResponse {
   status: string;
@@ -36,42 +38,232 @@ export interface CreateSourcePayload {
   cron_schedule?: string;
 }
 
-async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    cache: "no-store",
-  });
-
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const message =
-      typeof data?.error === "string" ? data.error : `HTTP ${res.status}`;
-    throw new Error(message);
-  }
-  return data as T;
+export interface FileRecord {
+  id: number;
+  source_id: number;
+  rel_path: string;
+  filename: string;
+  ext: string;
+  size_bytes: number;
+  mtime_ns: number;
+  device_id: number;
+  inode: number;
+  magic_mime: string;
+  ext_mismatch: boolean;
+  is_corrupt: boolean;
+  partial_hash: string;
+  blake3_hash: string;
+  phash: number | null;
+  thumb_path: string;
+  extracted_text: string;
+  updated_at: string;
 }
 
-export function fetchHealth(): Promise<HealthResponse> {
-  return requestJSON<HealthResponse>("/api/v1/health");
+export interface ScanProgressEvent {
+  source_id: number;
+  files_visited: number;
+  bytes_visited: number;
+  current_path: string;
+  files_indexed: number;
+  files_skipped: number;
+  files_deleted: number;
+  errors: number;
 }
 
-export function fetchStats(): Promise<StatsResponse> {
-  return requestJSON<StatsResponse>("/api/v1/stats");
+export interface TreemapNode {
+  name: string;
+  path: string;
+  total_bytes: number;
+  file_count: number;
+  children?: TreemapNode[];
 }
 
-export function fetchSources(): Promise<{ sources: SourceItem[] }> {
-  return requestJSON<{ sources: SourceItem[] }>("/api/v1/sources");
+export interface GrowthDelta {
+  dir_path: string;
+  window: string;
+  delta_bytes: number;
+  delta_files: number;
 }
 
-export function createSource(payload: CreateSourcePayload): Promise<SourceItem> {
-  return requestJSON<SourceItem>("/api/v1/sources", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+export interface TierBucket {
+  tier: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface TierReport {
+  buckets: TierBucket[];
+  total_bytes: number;
+  total_files: number;
+}
+
+export interface DuplicateGroup {
+  blake3_hash: string;
+  size_bytes: number;
+  wasted_bytes: number;
+  file_ids: number[];
+}
+
+export interface ExactGroup extends DuplicateGroup {
+  physical_copies: number;
+  hardlink_count: number;
+  already_hardlinked: boolean;
+  files: FileRecord[];
+}
+
+export interface ExactReport {
+  groups: ExactGroup[];
+  total_wasted_bytes: number;
+  hardlink_only_groups: number;
+  stage1_candidates: number;
+  stage2_hashed: number;
+  stage3_hashed: number;
+  stage3_hardlink_reused: number;
+}
+
+export interface FolderCloneMember {
+  source_id: number;
+  dir_path: string;
+}
+
+export interface FolderCloneGroup {
+  merkle_hash: string;
+  file_count: number;
+  total_bytes: number;
+  members: FolderCloneMember[];
+}
+
+export interface SubsetFolderClone {
+  primary_dir: string;
+  matched_dir: string;
+  primary_source_id: number;
+  matched_source_id: number;
+  shared_bytes: number;
+  total_bytes: number;
+  overlap_ratio: number;
+  shared_files: number;
+}
+
+export interface PerceptualCluster {
+  media_type: string;
+  anchor_file_id: number;
+  hamming_distance: number;
+  file_ids: number[];
+}
+
+export interface BitRotEvent {
+  id: number;
+  file_id: number;
+  expected_blake3: string;
+  actual_blake3: string;
+  detected_at: string;
+  healed_at: string | null;
+  healed_from_file_id: number | null;
+  status: string;
+}
+
+export interface ScrubReport {
+  files_checked: number;
+  files_healthy: number;
+  files_skipped_changed: number;
+  files_missing: number;
+  files_unreadable: number;
+  bit_rot_detected: number;
+  events: BitRotEvent[];
+}
+
+export interface HealResult {
+  event_id: number;
+  file_id: number;
+  healed_from_file_id: number;
+  restored_bytes: number;
+  verified_blake3: string;
+}
+
+export interface HealthIssue {
+  file_id: number;
+  rel_path: string;
+  is_corrupt: boolean;
+  ext_mismatch: boolean;
+  detected_mime: string;
+}
+
+export interface ProtectedPathRecord {
+  id: number;
+  path_prefix: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface TagRecord {
+  id: number;
+  name: string;
+  color: string;
+}
+
+export interface RemediationRequest {
+  mode: ActionMode;
+  target_file_ids?: number[];
+  target_paths?: string[];
+  keep_file_id?: number;
+  bitrot_event_ids?: number[];
+  dry_run: boolean;
+}
+
+export interface RemediationItemResult {
+  file_id?: number;
+  event_id?: number;
+  path?: string;
+  destination?: string;
+  status: RemediationItemStatus;
+  bytes_reclaimed: number;
+  message?: string;
+  error?: string;
+}
+
+export interface RemediationReport {
+  mode: ActionMode;
+  dry_run: boolean;
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  bytes_reclaimed: number;
+  results: RemediationItemResult[];
+}
+
+export type ActionMode =
+  | "quarantine"
+  | "hardlink"
+  | "symlink"
+  | "delete"
+  | "fix_extension"
+  | "heal_bitrot";
+
+export type RemediationItemStatus = "succeeded" | "planned" | "skipped" | "failed";
+
+export interface ExactDedupResponse {
+  groups: DuplicateGroup[];
+  details: ExactGroup[];
+}
+
+export interface FolderDedupResponse {
+  exact_clones: FolderCloneGroup[];
+  subset_clones: SubsetFolderClone[];
+}
+
+export interface MediaSimilarResponse {
+  clusters: PerceptualCluster[];
+  files: Record<number, FileRecord>;
+}
+
+export interface MediaIndexResult {
+  indexed: number;
+  skipped: number;
+}
+
+export interface BitRotListResponse {
+  events: BitRotEvent[];
+  files: Record<number, FileRecord>;
 }
 
 export function formatBytes(bytes: number): string {
@@ -83,4 +275,231 @@ export function formatBytes(bytes: number): string {
   );
   const val = bytes / Math.pow(1024, idx);
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+type Query = Record<string, string | number | boolean | undefined>;
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "DELETE";
+  query?: Query;
+  body?: unknown;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(options.query ?? {})) {
+    if (value !== undefined) params.set(name, String(value));
+  }
+  const url = `${API_BASE}/api/v1${path}${params.size ? `?${params}` : ""}`;
+  const response = await fetch(url, {
+    method: options.method ?? "GET",
+    cache: "no-store",
+    headers: options.body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw new Error(typeof data?.error === "string" ? data.error : `HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+export function fetchHealth() {
+  return request<HealthResponse>("/health");
+}
+
+export function fetchStats() {
+  return request<StatsResponse>("/stats");
+}
+
+export async function fetchSources() {
+  const { sources } = await request<{ sources: SourceItem[] | null }>("/sources");
+  return { sources: sources ?? [] };
+}
+
+export function createSource(payload: CreateSourcePayload) {
+  return request<SourceItem>("/sources", { method: "POST", body: payload });
+}
+
+export function triggerScan(sourceId: number, sync?: boolean) {
+  return request<{ source_id: number; status: string }>(`/sources/${sourceId}/scan`, {
+    method: "POST", query: { sync },
+  });
+}
+
+export async function searchFiles(query: string, limit = 50) {
+  const { files } = await request<{ files: FileRecord[] | null }>("/search", {
+    query: { q: query, limit },
+  });
+  return { files: files ?? [] };
+}
+
+export function fetchFile(id: number) {
+  return request<FileRecord>(`/files/${id}`);
+}
+
+export function fetchTreemap(opts: { sourceId?: number; rootPath?: string; maxDepth?: number } = {}) {
+  return request<TreemapNode>("/analytics/treemap", {
+    query: { source_id: opts.sourceId, root_path: opts.rootPath, max_depth: opts.maxDepth },
+  });
+}
+
+export function captureSnapshots(sourceId?: number) {
+  return request<{ snapshots: number }>("/analytics/snapshots", {
+    method: "POST", query: { source_id: sourceId },
+  });
+}
+
+export async function fetchGrowth(window: "24h" | "7d" | "30d", sourceId?: number) {
+  const rows = await request<GrowthDelta[] | null>("/analytics/growth", {
+    query: { window, source_id: sourceId },
+  });
+  return rows ?? [];
+}
+
+export async function fetchTiers(sourceId?: number): Promise<TierReport> {
+  const report = await request<TierReport>("/analytics/tiers", { query: { source_id: sourceId } });
+  return { ...report, buckets: report.buckets ?? [] };
+}
+
+export async function runExactDedup(sourceId?: number): Promise<ExactReport> {
+  const report = await request<ExactReport>("/dedup/exact/run", {
+    method: "POST", query: { source_id: sourceId },
+  });
+  return { ...report, groups: report.groups ?? [] };
+}
+
+export async function fetchExactDedup(sourceId?: number): Promise<ExactDedupResponse> {
+  const result = await request<ExactDedupResponse>("/dedup/exact", { query: { source_id: sourceId } });
+  return { groups: result.groups ?? [], details: result.details ?? [] };
+}
+
+export function runFolderDedup(sourceId?: number) {
+  return request<{ directories: number }>("/dedup/folders/run", {
+    method: "POST", query: { source_id: sourceId },
+  });
+}
+
+export async function fetchFolderDedup(minOverlap = 0.95): Promise<FolderDedupResponse> {
+  const result = await request<FolderDedupResponse>("/dedup/folders", {
+    query: { min_overlap: minOverlap },
+  });
+  return { exact_clones: result.exact_clones ?? [], subset_clones: result.subset_clones ?? [] };
+}
+
+export function runMediaSimilar(sourceId?: number) {
+  return request<MediaIndexResult>("/media/similar/run", {
+    method: "POST", query: { source_id: sourceId },
+  });
+}
+
+export async function fetchMediaSimilar(type: "image" | "video" | "audio", maxDistance = 8, sourceId?: number): Promise<MediaSimilarResponse> {
+  const result = await request<MediaSimilarResponse>("/media/similar", {
+    query: { type, max_distance: maxDistance, source_id: sourceId },
+  });
+  return { clusters: result.clusters ?? [], files: result.files ?? {} };
+}
+
+export async function runScrub(sourceId?: number): Promise<ScrubReport> {
+  const report = await request<ScrubReport>("/integrity/scrub", {
+    method: "POST", query: { source_id: sourceId },
+  });
+  return { ...report, events: report.events ?? [] };
+}
+
+export async function fetchBitRot(status?: "" | "open" | "healed"): Promise<BitRotListResponse> {
+  const result = await request<BitRotListResponse>("/integrity/bitrot", { query: { status } });
+  return { events: result.events ?? [], files: result.files ?? {} };
+}
+
+export function healBitRot(eventId: number) {
+  return request<HealResult>(`/integrity/bitrot/${eventId}/heal`, { method: "POST" });
+}
+
+export async function runInspect(sourceId?: number) {
+  const { issues } = await request<{ issues: HealthIssue[] | null }>("/integrity/inspect", {
+    method: "POST", query: { source_id: sourceId },
+  });
+  return { issues: issues ?? [] };
+}
+
+export async function fetchIssues(sourceId?: number) {
+  const { issues } = await request<{ issues: HealthIssue[] | null }>("/integrity/issues", {
+    query: { source_id: sourceId },
+  });
+  return { issues: issues ?? [] };
+}
+
+export async function fetchProtectedPaths() {
+  const { protected_paths } = await request<{ protected_paths: ProtectedPathRecord[] | null }>("/protected-paths");
+  return { protected_paths: protected_paths ?? [] };
+}
+
+export function createProtectedPath(pathPrefix: string, reason: string) {
+  return request<ProtectedPathRecord>("/protected-paths", {
+    method: "POST", body: { path_prefix: pathPrefix, reason },
+  });
+}
+
+export function deleteProtectedPath(id: number) {
+  return request<{ deleted: boolean; id: number }>(`/protected-paths/${id}`, { method: "DELETE" });
+}
+
+export async function fetchTags() {
+  const { tags } = await request<{ tags: TagRecord[] | null }>("/tags");
+  return { tags: tags ?? [] };
+}
+
+export function createTag(name: string, color: string) {
+  return request<TagRecord>("/tags", { method: "POST", body: { name, color } });
+}
+
+export function deleteTag(id: number) {
+  return request<{ deleted: boolean; id: number }>(`/tags/${id}`, { method: "DELETE" });
+}
+
+export async function fetchFileTags(fileId: number) {
+  const result = await request<{ file_id: number; tags: TagRecord[] | null }>(`/files/${fileId}/tags`);
+  return { ...result, tags: result.tags ?? [] };
+}
+
+export function attachFileTag(fileId: number, tagId: number) {
+  return request<{ attached: boolean; file_id: number; tag_id: number }>(`/files/${fileId}/tags`, {
+    method: "POST", body: { tag_id: tagId },
+  });
+}
+
+export function detachFileTag(fileId: number, tagId: number) {
+  return request<{ detached: boolean; file_id: number; tag_id: number }>(`/files/${fileId}/tags/${tagId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function executeRemediation(req: RemediationRequest): Promise<RemediationReport> {
+  const report = await request<RemediationReport>("/remediate", { method: "POST", body: req });
+  return { ...report, results: report.results ?? [] };
+}
+
+export function thumbUrl(thumbPath: string | null | undefined) {
+  const cleanPath = thumbPath?.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return cleanPath ? `${API_BASE}/api/v1/thumbs/${cleanPath}` : null;
+}
+
+export function formatDate(iso: string | null | undefined): string {
+  const date = new Date(iso ?? "");
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : "—";
+}
+
+export function formatRelativeAge(mtimeNsOrIso: number | string): string {
+  const milliseconds = typeof mtimeNsOrIso === "number"
+    ? mtimeNsOrIso / 1_000_000
+    : Date.parse(mtimeNsOrIso);
+  if (!Number.isFinite(milliseconds)) return "—";
+  const seconds = (milliseconds - Date.now()) / 1000;
+  const units: [Intl.RelativeTimeFormatUnit, number][] = [
+    ["year", 31536000], ["month", 2592000], ["day", 86400],
+    ["hour", 3600], ["minute", 60], ["second", 1],
+  ];
+  const [unit, size] = units.find(([, scale]) => Math.abs(seconds) >= scale) ?? ["second", 1];
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(Math.round(seconds / size), unit);
 }

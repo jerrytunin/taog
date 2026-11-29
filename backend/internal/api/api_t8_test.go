@@ -6,7 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/jerrytunin/taog/internal/analytics"
 	"github.com/jerrytunin/taog/internal/config"
+	"github.com/jerrytunin/taog/internal/db"
+	"github.com/jerrytunin/taog/internal/dedup"
+	"github.com/jerrytunin/taog/internal/health"
 	"github.com/jerrytunin/taog/internal/scanner"
 	"image"
 	"image/png"
@@ -60,6 +64,8 @@ func TestT8Workflow(t *testing.T) {
 	}
 	target := filepath.Join(root, "one", "needle.txt")
 	put(target, "original")
+	put(filepath.Join(root, "one", "nested", "inside.txt"), "nested fixture")
+	put(filepath.Join(root, "two", "nested", "inside.txt"), "nested fixture")
 	put(filepath.Join(root, "two", "needle.txt"), "original")
 	var picture bytes.Buffer
 	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 32, 32))); err != nil {
@@ -112,9 +118,30 @@ func TestT8Workflow(t *testing.T) {
 		t.Fatal("missing folder clone")
 	}
 	api("POST", "/media/similar/run")
-	var similar struct{ Clusters []json.RawMessage }
+	var similar struct {
+		Clusters []dedup.PerceptualCluster
+		Files    map[int64]db.FileRecord
+	}
 	if err := json.Unmarshal(api("GET", "/media/similar?type=image&max_distance=8"), &similar); err != nil || len(similar.Clusters) == 0 {
 		t.Fatalf("missing image cluster: %v", err)
+	}
+	for _, group := range similar.Clusters {
+		for _, id := range append([]int64{group.AnchorFileID}, group.FileIDs...) {
+			if file := similar.Files[id]; file.ID != id || file.Filename != "photo.png" {
+				t.Fatalf("missing cluster file %d: %+v", id, file)
+			}
+		}
+	}
+	var file db.FileRecord
+	id := similar.Clusters[0].AnchorFileID
+	if err := json.Unmarshal(api("GET", fmt.Sprintf("/files/%d", id)), &file); err != nil || file.ID != id || file.Filename != "photo.png" {
+		t.Fatalf("unexpected file: %+v, %v", file, err)
+	}
+	for _, invalid := range []string{"0", "-1", "abc"} {
+		request("GET", "/api/v1/files/"+invalid, nil, 400)
+	}
+	if b := request("GET", "/api/v1/files/9999999", nil, 404); !bytes.Contains(b, []byte("file not found")) {
+		t.Fatalf("unexpected missing file response: %s", b)
 	}
 	st, err := os.Stat(target)
 	if err != nil {
@@ -125,11 +152,27 @@ func TestT8Workflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	api("POST", "/integrity/scrub")
-	var events struct{ Events []struct{ ID int64 } }
+	var events struct {
+		Events []health.BitRotEvent
+		Files  map[int64]db.FileRecord
+	}
 	if err := json.Unmarshal(api("GET", "/integrity/bitrot?status=open"), &events); err != nil || len(events.Events) != 1 {
 		t.Fatalf("events %+v, %v", events, err)
 	}
+	if file := events.Files[events.Events[0].FileID]; file.Filename != "needle.txt" {
+		t.Fatalf("missing open bitrot file: %+v", file)
+	}
 	api("POST", fmt.Sprintf("/integrity/bitrot/%d/heal", events.Events[0].ID))
+	events.Files = nil
+	events.Events = nil
+	if err := json.Unmarshal(api("GET", "/integrity/bitrot?status=healed"), &events); err != nil || len(events.Events) != 1 || events.Events[0].HealedFromFileID == nil {
+		t.Fatalf("healed events %+v, %v", events, err)
+	}
+	for _, id := range []int64{events.Events[0].FileID, *events.Events[0].HealedFromFileID} {
+		if file := events.Files[id]; file.ID != id || file.Filename != "needle.txt" {
+			t.Fatalf("missing bitrot file %d: %+v", id, file)
+		}
+	}
 	b, err := os.ReadFile(target)
 	if err != nil || string(b) != "original" {
 		t.Fatal("heal did not restore bytes")
@@ -137,6 +180,18 @@ func TestT8Workflow(t *testing.T) {
 	api("POST", "/integrity/inspect")
 	api("GET", "/integrity/issues")
 	api("GET", "/analytics/treemap")
+	var tree analytics.TreemapNode
+	if err := json.Unmarshal(api("GET", "/analytics/treemap?root_path=test&max_depth=1"), &tree); err != nil || tree.Path != "/test" || len(tree.Children) != 2 {
+		t.Fatalf("unexpected scoped tree: %+v, %v", tree, err)
+	}
+	for _, child := range tree.Children {
+		if len(child.Children) != 0 {
+			t.Fatalf("max_depth exceeded: %+v", child)
+		}
+	}
+	for _, invalid := range []string{"", "0", "9", "abc"} {
+		request("GET", "/api/v1/analytics/treemap?max_depth="+invalid, nil, 400)
+	}
 	api("POST", "/analytics/snapshots")
 	api("GET", "/analytics/growth?window=7d")
 	api("GET", "/analytics/tiers")
