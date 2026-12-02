@@ -11,12 +11,14 @@ FROM debian:bookworm-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    curl \
     ffmpeg \
     tesseract-ocr \
     poppler-utils \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /usr/sbin/nologin taog \
-    && mkdir -p /data/thumbs \
+    && groupadd --gid 1000 taog \
+    && useradd --uid 1000 --gid 1000 --create-home --shell /usr/sbin/nologin taog \
+    && mkdir -p /data/thumbs /data/quarantine \
     && chown -R taog:taog /data
 
 COPY --from=builder /out/taog /usr/local/bin/taog

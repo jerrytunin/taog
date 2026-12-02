@@ -11,6 +11,7 @@ services:
       - TAOG_ADDR=:8115
       - TAOG_DB_PATH=/data/taog.db
       - TAOG_THUMB_DIR=/data/thumbs
+      - TAOG_QUARANTINE_DIR=/data/quarantine
       - TAOG_MOUNT_ROOT=/mnt
       - TAOG_CORS_ORIGIN=*
       - TAOG_SCAN_CONCURRENCY=4
@@ -18,18 +19,30 @@ services:
       - ./data:/data
       # Uncomment to expose host/NAS mounts read-only for indexing:
       # - /mnt:/mnt:ro,rslave
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8115/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   taog-frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        - NEXT_PUBLIC_API_URL=http://localhost:8115
+        NEXT_PUBLIC_API_URL: ""
+        TAOG_INTERNAL_API_URL: "http://taog-backend:8115"
     container_name: taog-frontend
     restart: unless-stopped
     ports:
       - "8116:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8115
     depends_on:
-      - taog-backend
+      taog-backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
