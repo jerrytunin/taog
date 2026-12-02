@@ -2,7 +2,7 @@
 
 > **Project Identity:** **Taog** (`github.com/jerrytunin/taog` · Forgejo `https://forgejo.tunin.io/jerrytunin/taog` · `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`)
 > **Ports:** Backend API/SSE/MCP `:8115` · Next.js Studio UI `:8116`
-> **Homelab Domain:** `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf` on `docker-vm`) is configured and returns TLS-trusted `502` until T10 deploys; ports `8115` & `8116` are reserved in `PORTS.md` for T10.
+> **Homelab Domain:** `https://taog.tunin.io` — live over TLS-trusted SWAG reverse proxy on `docker-vm` (`192.168.88.102:8115` / `:8116`); ports `8115` & `8116` are configured on `docker-vm`.
 > **Public website** source for https://www.taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
 
 ## 1. Overview
@@ -40,11 +40,11 @@ A from-scratch, open-source, self-hosted platform built in **Go** (native high-c
 ---
 
 ## 3. Success Criteria
-- [ ] **Sub-second Search:** Full-text, OCR, subtitle, and metadata queries return in `< 100ms` via SQLite WAL + FTS5.
-- [ ] **Hardlink & Merkle Folder Dedup:** Accurately separates true wasted-space duplicates from same-inode hardlinks and rolls up cloned folders into whole-directory duplicate matches.
-- [ ] **Bit-Rot Self-Healing:** Detects simulated silent byte corruption (`mtime`/`size` preserved, bytes altered) and restores the corrupted file from a healthy duplicate copy.
-- [ ] **File Health & Perceptual Media:** Flags corrupted media/archives, mismatched file extensions, and resized/re-encoded image/video duplicates with WebP thumbnail/filmstrip previews.
-- [ ] **Historical Growth Diff & Tiering:** Computes directory size diffs between scan snapshots and classifies storage into Hot/Warm/Cold/Frozen tiers.
+- [x] **Sub-second Search:** Full-text, OCR, subtitle, and metadata queries return in `< 100ms` via SQLite WAL + FTS5.
+- [x] **Hardlink & Merkle Folder Dedup:** Accurately separates true wasted-space duplicates from same-inode hardlinks and rolls up cloned folders into whole-directory duplicate matches.
+- [x] **Bit-Rot Self-Healing:** Detects simulated silent byte corruption (`mtime`/`size` preserved, bytes altered) and restores the corrupted file from a healthy duplicate copy.
+- [x] **File Health & Perceptual Media:** Flags corrupted media/archives, mismatched file extensions, and resized/re-encoded image/video duplicates with WebP thumbnail/filmstrip previews.
+- [x] **Historical Growth Diff & Tiering:** Computes directory size diffs between scan snapshots and classifies storage into Hot/Warm/Cold/Frozen tiers.
 - [x] **GitHub Live + Forgejo Remote Configured:** Repository live at `github.com/jerrytunin/taog`; secondary remote `forgejo` = `ssh://git@forgejo.tunin.io:2222/jerrytunin/taog.git`.
 
 ---
@@ -109,4 +109,4 @@ taog/
 | **T7** | **Storage Treemaps, 24h/7d/30d Growth Delta & Hot/Warm/Cold Tiering** | `backend-specialist` | `clean-code` | **P1** | T2, T3 | **Done** | **IN:** Directory sizes & snapshots → **OUT:** `backend/internal/analytics/` → **VERIFY:** `go test ./internal/analytics/...` verifies snapshot delta diffs & age brackets |
 | **T8** | **Safe Remediation Studio, Protected Paths, REST/SSE & MCP Endpoint** | `backend-specialist` | `api-patterns`, `clean-code` | **P1** | T4, T5, T6, T7 | Done | Six-mode engine in `backend/internal/remediate/`, protected paths and virtual tags, REST execution and SSE reports, and five MCP query tools. |
 | **T9** | **Next.js Unified Web UI (6-Tab Studio)** | `frontend-specialist` | `frontend-design`, `nextjs-react-expert`, `tailwind-patterns` | **P2** | T8 | Done | Search includes inline tags and an SSE feed. Treemap covers growth and storage tiers. Duplicates shows Merkle folder clones and hardlinks with a guarded remediation dialog. Media compares perceptual matches with WebP thumbnails and filmstrips. Integrity supports bit-rot scrubs, one-click healing and extension fixes from magic bytes. Sources manages scan triggers, SSE progress, protected paths and virtual tags. |
-| **T10** | **Docker Compose Deployment, SWAG SSL & Live Homelab Verification** | `devops-engineer` | `homelab-provisioner`, `verify-changes` | **P3** | T9 | Pending | **IN:** Complete repo → **OUT:** Live container stack on `docker-vm` (`192.168.88.102`), SWAG SSL, GitHub + Forgejo synced → **VERIFY:** End-to-end live verification passes |
+| **T10** | **Docker Compose Deployment, SWAG SSL & Live Homelab Verification** | `devops-engineer` | `homelab-provisioner`, `verify-changes` | **P3** | T9 | Done | Deployed on `docker-vm` (`192.168.88.102:8115` / `:8116`) behind TLS-trusted SWAG (`https://taog.tunin.io`); live E2E verification passed across search, hardlink/Merkle dedup, perceptual media + WebP thumbs, health/extension remediation, bit-rot detection & self-healing, growth diff, tiering, SSE, and MCP; local, Forgejo, GitHub, and `docker-vm` synced. |

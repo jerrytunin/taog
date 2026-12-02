@@ -22,7 +22,7 @@ Taog is a self-hosted, open-source platform written in **Go** (with embedded **S
 - **Backend (`./backend`)**: Pure-Go (`CGO_ENABLED=0`) HTTP/SSE/MCP server using `modernc.org/sqlite` (WAL + FTS5) and `lukechampine.com/blake3`.
 - **Frontend (`./frontend`)**: Next.js 15 App Router + React 19 + pure Tailwind CSS v4 6-tab studio UI (`Search`, `Treemap`, `Duplicates`, `Media`, `Integrity`, `Sources`).
 - **Default Ports**: Backend API & MCP on `:8115`, Web UI on `:8116`.
-- **Homelab Domain**: `https://taog.tunin.io` — SWAG reverse proxy (`taog.subdomain.conf`) is configured; ports `8115` & `8116` are reserved in `PORTS.md` for T10 deployment.
+- **Homelab Domain**: `https://taog.tunin.io` — live via SWAG reverse proxy on `docker-vm` (`192.168.88.102:8115` backend / `:8116` frontend).
 - **Public website** source for https://www.taog.dev lives in `./website`, including the landing page and documentation. GitHub Actions builds the static export for Pages. The export includes Apache rules for WHM hosting.
 
 ## Quickstart (Docker Compose)
@@ -67,7 +67,7 @@ npm run dev
 - [x] **T7:** Storage treemaps, 24h/7d/30d growth delta & Hot/Warm/Cold tiering
 - [x] **T8:** Safe remediation studio, protected paths & full MCP tools
 - [x] **T9:** Full live wiring across all 6 Next.js studio tabs
-- [ ] **T10:** Homelab Docker Compose deployment on `docker-vm` & SWAG SSL
+- [x] **T10:** Homelab Docker Compose deployment on `docker-vm` & SWAG SSL
 
 ## License
 
