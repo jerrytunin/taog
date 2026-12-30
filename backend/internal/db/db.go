@@ -19,9 +19,10 @@ var schemaSQL string
 // ErrDuplicateSource is returned when creating a source with an already registered name.
 var ErrDuplicateSource = errors.New("source name already exists")
 
-// Store wraps the SQLite WAL + FTS5 database handle.
+// Store wraps the SQLite WAL + FTS5 database handles (single writer + pooled read-only readers).
 type Store struct {
 	sql *sql.DB
+	ro  *sql.DB
 }
 
 // Source represents a configured storage root (NAS share or mounted host path).
@@ -55,22 +56,52 @@ type Stats struct {
 	BitRotOpenCount    int64 `json:"bitrot_open_count"`
 }
 
+func isMemoryPath(path string) bool {
+	return path == ":memory:" || strings.HasPrefix(path, "file::memory:")
+}
+
+func sqliteDSN(path string, readOnly bool) string {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	if readOnly {
+		return path + sep + "_busy_timeout=5000&_query_only=1&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32768)"
+	}
+	return path + sep + "_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)"
+}
+
 // Open initializes the SQLite database in WAL mode and ensures all schema tables exist.
 func Open(path string) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("database path is required")
 	}
-	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return nil, fmt.Errorf("create db directory: %w", err)
+	if isMemoryPath(path) {
+		conn, err := sql.Open("sqlite", path)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
 		}
+		conn.SetMaxOpenConns(1)
+		if err := configurePragmas(conn); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		if _, err := conn.Exec(schemaSQL); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("apply schema: %w", err)
+		}
+		return &Store{sql: conn, ro: conn}, nil
 	}
 
-	conn, err := sql.Open("sqlite", path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create db directory: %w", err)
+	}
+
+	conn, err := sql.Open("sqlite", sqliteDSN(path, false))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	// Single connection prevents SQLITE_BUSY across concurrent HTTP handlers in SQLite WAL.
+	// Single writer connection prevents SQLITE_BUSY across concurrent writes in SQLite WAL.
 	conn.SetMaxOpenConns(1)
 
 	if err := configurePragmas(conn); err != nil {
@@ -82,7 +113,20 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
 
-	return &Store{sql: conn}, nil
+	ro, err := sql.Open("sqlite", sqliteDSN(path, true))
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("open sqlite reader: %w", err)
+	}
+	ro.SetMaxOpenConns(16)
+	ro.SetMaxIdleConns(4)
+	if err := ro.Ping(); err != nil {
+		_ = ro.Close()
+		_ = conn.Close()
+		return nil, fmt.Errorf("ping sqlite reader: %w", err)
+	}
+
+	return &Store{sql: conn, ro: ro}, nil
 }
 
 func configurePragmas(conn *sql.DB) error {
@@ -100,23 +144,30 @@ func configurePragmas(conn *sql.DB) error {
 	return nil
 }
 
-// Close releases the underlying SQLite connection.
+// Close releases the underlying SQLite connections.
 func (s *Store) Close() error {
-	if s == nil || s.sql == nil {
+	if s == nil {
 		return nil
 	}
-	return s.sql.Close()
+	var roErr, sqlErr error
+	if s.ro != nil && s.ro != s.sql {
+		roErr = s.ro.Close()
+	}
+	if s.sql != nil {
+		sqlErr = s.sql.Close()
+	}
+	return errors.Join(roErr, sqlErr)
 }
 
 // Ping verifies database connectivity.
 func (s *Store) Ping(ctx context.Context) error {
-	return s.sql.PingContext(ctx)
+	return s.ro.PingContext(ctx)
 }
 
 // JournalMode returns the active SQLite journal mode.
 func (s *Store) JournalMode(ctx context.Context) (string, error) {
 	var mode string
-	if err := s.sql.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&mode); err != nil {
+	if err := s.ro.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&mode); err != nil {
 		return "", err
 	}
 	return mode, nil
@@ -133,7 +184,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 			(SELECT COUNT(*) FROM protected_paths),
 			(SELECT COUNT(*) FROM bitrot_events WHERE status != 'healed')
 	`
-	if err := s.sql.QueryRowContext(ctx, query).Scan(
+	if err := s.ro.QueryRowContext(ctx, query).Scan(
 		&out.SourceCount,
 		&out.FileCount,
 		&out.TotalBytes,
@@ -147,7 +198,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 
 // ListSources returns all configured scan sources ordered by name.
 func (s *Store) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT id, name, host, root_path, enabled, io_concurrency, cron_schedule, last_scan_at, created_at
 		FROM sources
 		ORDER BY name ASC

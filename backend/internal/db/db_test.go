@@ -126,3 +126,135 @@ func TestFTS5TriggerSync(t *testing.T) {
 		t.Fatalf("unexpected stats after delete: %+v", stats)
 	}
 }
+
+func TestReadPoolConcurrencyAndReadOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	mem, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open(:memory:) failed: %v", err)
+	}
+	if mem.ro != mem.sql {
+		t.Fatalf("expected :memory: store to share a single connection")
+	}
+	_ = mem.Close()
+
+	store, err := Open(filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatalf("Open() failed: %v", err)
+	}
+	defer store.Close()
+
+	if store.ro == store.sql {
+		t.Fatalf("expected separate reader pool for file-backed store")
+	}
+	if _, err := store.ro.ExecContext(ctx, `CREATE TABLE forbidden(id INTEGER)`); err == nil {
+		t.Fatalf("expected reader pool to reject writes")
+	}
+
+	// Open a write transaction on store.sql and verify reader pool stays responsive.
+	tx, err := store.sql.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx() failed: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sources (name, host, root_path) VALUES ('pending', 'h', '/p')`); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("insert in tx failed: %v", err)
+	}
+
+	if err := store.Ping(ctx); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Ping() blocked or failed during open write tx: %v", err)
+	}
+	if _, err := store.Stats(ctx); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("Stats() blocked or failed during open write tx: %v", err)
+	}
+	if srcs, err := store.ListSources(ctx); err != nil || len(srcs) != 0 {
+		_ = tx.Rollback()
+		t.Fatalf("ListSources() during open write tx = %+v, err=%v", srcs, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit() failed: %v", err)
+	}
+	srcs, err := store.ListSources(ctx)
+	if err != nil || len(srcs) != 1 || srcs[0].Name != "pending" {
+		t.Fatalf("expected committed source visible to reader pool, got %+v, err=%v", srcs, err)
+	}
+}
+
+func TestHotQueryPlansUseCoveringAndPartialIndexes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	store, err := Open(filepath.Join(t.TempDir(), "plans.db"))
+	if err != nil {
+		t.Fatalf("Open() failed: %v", err)
+	}
+	defer store.Close()
+
+	cases := []struct {
+		name string
+		sql  string
+		want string
+	}{
+		{
+			name: "analytics_list",
+			sql:  `SELECT id, source_id, rel_path, size_bytes, mtime_ns FROM files ORDER BY source_id, rel_path`,
+			want: "COVERING INDEX idx_files_source_meta",
+		},
+		{
+			name: "fingerprints",
+			sql:  `SELECT id, rel_path, size_bytes, mtime_ns, device_id, inode FROM files WHERE source_id = 1`,
+			want: "COVERING INDEX idx_files_source_meta",
+		},
+		{
+			name: "health_issues",
+			sql:  `SELECT id FROM files WHERE (is_corrupt = 1 OR ext_mismatch = 1) ORDER BY source_id ASC, rel_path ASC`,
+			want: "idx_files_health_issues",
+		},
+		{
+			name: "media_phash",
+			sql:  `SELECT id FROM files WHERE is_corrupt = 0 AND phash IS NOT NULL AND magic_mime LIKE 'image/%' ORDER BY id`,
+			want: "idx_files_phash_ready",
+		},
+		{
+			name: "media_audio",
+			sql:  `SELECT id FROM files WHERE is_corrupt = 0 AND magic_mime LIKE 'audio/%' ORDER BY id`,
+			want: "idx_files_audio",
+		},
+		{
+			name: "scrub",
+			sql:  `SELECT id FROM files WHERE is_corrupt = 0 AND blake3_hash != '' ORDER BY source_id ASC, rel_path ASC`,
+			want: "idx_files_blake3_present",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := store.ro.QueryContext(ctx, "EXPLAIN QUERY PLAN "+tc.sql)
+			if err != nil {
+				t.Fatalf("EXPLAIN failed: %v", err)
+			}
+			defer rows.Close()
+			var details []string
+			for rows.Next() {
+				var id, parent, notused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+					t.Fatalf("scan plan failed: %v", err)
+				}
+				details = append(details, detail)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("rows err: %v", err)
+			}
+			joined := strings.Join(details, " | ")
+			if !strings.Contains(joined, tc.want) {
+				t.Fatalf("plan %q did not contain %q", joined, tc.want)
+			}
+		})
+	}
+}

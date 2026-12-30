@@ -36,6 +36,20 @@ CREATE INDEX IF NOT EXISTS idx_files_size ON files(size_bytes);
 CREATE INDEX IF NOT EXISTS idx_files_blake3 ON files(blake3_hash);
 CREATE INDEX IF NOT EXISTS idx_files_dev_inode ON files(device_id, inode);
 CREATE INDEX IF NOT EXISTS idx_files_source_mtime ON files(source_id, mtime_ns);
+CREATE INDEX IF NOT EXISTS idx_files_source_meta
+    ON files(source_id, rel_path, size_bytes, mtime_ns, device_id, inode);
+CREATE INDEX IF NOT EXISTS idx_files_health_issues
+    ON files(source_id, rel_path)
+    WHERE is_corrupt = 1 OR ext_mismatch = 1;
+CREATE INDEX IF NOT EXISTS idx_files_phash_ready
+    ON files(id, source_id)
+    WHERE is_corrupt = 0 AND phash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_files_audio
+    ON files(id, source_id)
+    WHERE is_corrupt = 0 AND magic_mime LIKE 'audio/%';
+CREATE INDEX IF NOT EXISTS idx_files_blake3_present
+    ON files(source_id, rel_path)
+    WHERE is_corrupt = 0 AND blake3_hash != '';
 
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
     filename,

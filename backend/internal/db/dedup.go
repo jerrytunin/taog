@@ -21,6 +21,9 @@ type DirMerkleRecord struct {
 const fileRecordColumns = `id, source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
 	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, extracted_text, updated_at`
 
+const dedupFileColumns = `id, source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
+	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, '' AS extracted_text, updated_at`
+
 func scanDedupFileRows(rows *sql.Rows) ([]FileRecord, error) {
 	out := make([]FileRecord, 0)
 	for rows.Next() {
@@ -53,13 +56,13 @@ func (s *Store) ListSizeDuplicateCandidates(ctx context.Context, sourceID int64)
 		scope = " AND source_id = ?"
 		args = []any{sourceID, sourceID} // outer filter + grouping subquery
 	}
-	query := `SELECT ` + fileRecordColumns + ` FROM files
+	query := `SELECT ` + dedupFileColumns + ` FROM files
 		WHERE is_corrupt = 0 AND size_bytes > 0` + scope + `
 		AND size_bytes IN (
 			SELECT size_bytes FROM files WHERE is_corrupt = 0 AND size_bytes > 0` + scope + `
 			GROUP BY size_bytes HAVING COUNT(*) > 1)
 		ORDER BY size_bytes DESC, source_id ASC, rel_path ASC`
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -113,13 +116,13 @@ func (s *Store) ListExactDuplicateFiles(ctx context.Context, sourceID int64) ([]
 		scope = " AND source_id = ?"
 		args = []any{sourceID, sourceID}
 	}
-	query := `SELECT ` + fileRecordColumns + ` FROM files
+	query := `SELECT ` + dedupFileColumns + ` FROM files
 		WHERE blake3_hash != ''` + scope + `
 		AND blake3_hash IN (
 			SELECT blake3_hash FROM files WHERE blake3_hash != ''` + scope + `
 			GROUP BY blake3_hash HAVING COUNT(*) > 1)
 		ORDER BY size_bytes DESC, blake3_hash ASC, id ASC`
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +140,7 @@ func (s *Store) ListFilesForMerkle(ctx context.Context, sourceID int64) ([]FileR
 		args = append(args, sourceID)
 	}
 	query += ` ORDER BY source_id ASC, rel_path ASC`
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +199,7 @@ func (s *Store) ListDirMerkle(ctx context.Context, sourceID int64) ([]DirMerkleR
 		args = append(args, sourceID)
 	}
 	query += ` ORDER BY source_id ASC, dir_path ASC`
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

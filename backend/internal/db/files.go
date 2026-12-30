@@ -107,7 +107,7 @@ func upsertArgs(rec FileRecord) []any {
 func (s *Store) GetSource(ctx context.Context, id int64) (Source, error) {
 	var out Source
 	var enabled int
-	err := s.sql.QueryRowContext(ctx, `
+	err := s.ro.QueryRowContext(ctx, `
 		SELECT id, name, host, root_path, enabled, io_concurrency, cron_schedule, last_scan_at, created_at
 		FROM sources WHERE id = ?`, id).Scan(
 		&out.ID, &out.Name, &out.Host, &out.RootPath, &enabled, &out.IOConcurrency,
@@ -142,7 +142,7 @@ func (s *Store) UpdateSourceLastScan(ctx context.Context, sourceID int64, scanne
 
 // ListFileFingerprints returns change-detection fingerprints keyed by POSIX rel_path.
 func (s *Store) ListFileFingerprints(ctx context.Context, sourceID int64) (map[string]FileFingerprint, error) {
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT id, rel_path, size_bytes, mtime_ns, device_id, inode FROM files WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
@@ -282,7 +282,7 @@ func (s *Store) SearchFiles(ctx context.Context, query string, limit int) ([]Fil
 }
 
 func (s *Store) searchFTS(ctx context.Context, match string, limit int) ([]FileRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT f.id, f.source_id, f.rel_path, f.filename, f.ext, f.size_bytes, f.mtime_ns, f.device_id, f.inode,
 			f.magic_mime, f.ext_mismatch, f.is_corrupt, f.partial_hash, f.blake3_hash, f.phash,
 			f.thumb_path, f.extracted_text, f.updated_at

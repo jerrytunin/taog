@@ -9,11 +9,11 @@ import (
 
 const perceptualFileColumns = `id, source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
 	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash,
-	thumb_path, extracted_text, updated_at`
+	thumb_path, '' AS extracted_text, updated_at`
 
 // queryPerceptualFileRecords runs a SELECT that returns perceptualFileColumns and scans every row.
 func (s *Store) queryPerceptualFileRecords(ctx context.Context, query string, args ...any) ([]FileRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

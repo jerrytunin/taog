@@ -25,7 +25,7 @@ func (s *Store) ListFilesForAnalytics(ctx context.Context, sourceID int64) ([]Fi
 		query += " WHERE source_id=?"
 		args = append(args, sourceID)
 	}
-	rows, err := s.sql.QueryContext(ctx, query+" ORDER BY source_id, rel_path", args...)
+	rows, err := s.ro.QueryContext(ctx, query+" ORDER BY source_id, rel_path", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ const snapshotSource = `WITH history AS (SELECT id,source_id,dir_path,total_byte
 const snapshotColumns = "id,source_id,dir_path,total_bytes,file_count,captured_at"
 
 func (s *Store) snapshotRows(ctx context.Context, query string, args ...any) ([]SnapshotRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, snapshotSource+query, args...)
+	rows, err := s.ro.QueryContext(ctx, snapshotSource+query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +97,7 @@ func (s *Store) ListSnapshots(ctx context.Context, sourceID int64, since time.Ti
 }
 func (s *Store) LatestSnapshotTime(ctx context.Context, sourceID int64) (time.Time, bool, error) {
 	var stamp sql.NullString
-	err := s.sql.QueryRowContext(ctx, snapshotSource+"SELECT MAX(captured_at) FROM history", sourceID, sourceID).Scan(&stamp)
+	err := s.ro.QueryRowContext(ctx, snapshotSource+"SELECT MAX(captured_at) FROM history", sourceID, sourceID).Scan(&stamp)
 	if err != nil || !stamp.Valid {
 		return time.Time{}, false, err
 	}

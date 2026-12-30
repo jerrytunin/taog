@@ -80,7 +80,7 @@ func (s *Store) queryHealthFiles(ctx context.Context, where string, sourceID int
 		args = append(args, sourceID)
 	}
 	query += ` ORDER BY ` + order
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (s *Store) queryHealthFiles(ctx context.Context, where string, sourceID int
 
 // GetFileByID returns one full file row or ErrFileNotFound.
 func (s *Store) GetFileByID(ctx context.Context, fileID int64) (FileRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, `SELECT `+fileRecordColumns+` FROM files WHERE id = ?`, fileID)
+	rows, err := s.ro.QueryContext(ctx, `SELECT `+fileRecordColumns+` FROM files WHERE id = ?`, fileID)
 	if err != nil {
 		return FileRecord{}, err
 	}
@@ -182,7 +182,7 @@ func (s *Store) CreateBitRotEvent(ctx context.Context, fileID int64, expectedBLA
 
 // GetBitRotEvent returns one bit-rot event or ErrBitRotEventNotFound.
 func (s *Store) GetBitRotEvent(ctx context.Context, eventID int64) (BitRotEventRecord, error) {
-	out, err := scanBitRot(s.sql.QueryRowContext(ctx,
+	out, err := scanBitRot(s.ro.QueryRowContext(ctx,
 		`SELECT `+bitRotColumns+` FROM bitrot_events WHERE id = ?`, eventID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return BitRotEventRecord{}, ErrBitRotEventNotFound
@@ -205,7 +205,7 @@ func (s *Store) ListBitRotEvents(ctx context.Context, status string) ([]BitRotEv
 		args = append(args, status)
 	}
 	query += ` ORDER BY id DESC`
-	rows, err := s.sql.QueryContext(ctx, query, args...)
+	rows, err := s.ro.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

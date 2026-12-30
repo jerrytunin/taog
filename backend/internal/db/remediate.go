@@ -94,7 +94,7 @@ func (s *Store) CreateProtectedPath(ctx context.Context, pathPrefix, reason stri
 
 // ListProtectedPaths returns every protected path ordered by prefix.
 func (s *Store) ListProtectedPaths(ctx context.Context) ([]ProtectedPathRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT id, path_prefix, reason, created_at FROM protected_paths ORDER BY path_prefix ASC, id ASC`)
 	if err != nil {
 		return nil, err
@@ -181,7 +181,7 @@ func scanTags(rows *sql.Rows) ([]TagRecord, error) {
 
 // ListTags returns every tag ordered by name.
 func (s *Store) ListTags(ctx context.Context) ([]TagRecord, error) {
-	rows, err := s.sql.QueryContext(ctx, `SELECT id, name, color FROM tags ORDER BY name COLLATE NOCASE ASC, id ASC`)
+	rows, err := s.ro.QueryContext(ctx, `SELECT id, name, color FROM tags ORDER BY name COLLATE NOCASE ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -256,13 +256,13 @@ func (s *Store) DetachFileTag(ctx context.Context, fileID, tagID int64) error {
 // ListFileTags returns the tags attached to a file ordered by name, or ErrFileNotFound.
 func (s *Store) ListFileTags(ctx context.Context, fileID int64) ([]TagRecord, error) {
 	var one int
-	if err := s.sql.QueryRowContext(ctx, `SELECT 1 FROM files WHERE id = ?`, fileID).Scan(&one); err != nil {
+	if err := s.ro.QueryRowContext(ctx, `SELECT 1 FROM files WHERE id = ?`, fileID).Scan(&one); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrFileNotFound
 		}
 		return nil, err
 	}
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT t.id, t.name, t.color FROM file_tags ft
 		JOIN tags t ON t.id = ft.tag_id
 		WHERE ft.file_id = ?
@@ -281,7 +281,7 @@ func (s *Store) ListFilesByTag(ctx context.Context, tagName string) ([]FileRecor
 	if tagName == "" {
 		return []FileRecord{}, nil
 	}
-	rows, err := s.sql.QueryContext(ctx, `
+	rows, err := s.ro.QueryContext(ctx, `
 		SELECT DISTINCT `+qualifiedFileColumns("f")+` FROM files f
 		JOIN file_tags ft ON ft.file_id = f.id
 		JOIN tags t ON t.id = ft.tag_id
@@ -308,7 +308,7 @@ func qualifiedFileColumns(alias string) string {
 
 // GetFileByRelPath returns the file indexed at (sourceID, POSIX relPath) or ErrFileNotFound.
 func (s *Store) GetFileByRelPath(ctx context.Context, sourceID int64, relPath string) (FileRecord, error) {
-	rows, err := s.sql.QueryContext(ctx,
+	rows, err := s.ro.QueryContext(ctx,
 		`SELECT `+fileRecordColumns+` FROM files WHERE source_id = ? AND rel_path = ?`, sourceID, relPath)
 	if err != nil {
 		return FileRecord{}, err
