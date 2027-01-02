@@ -174,6 +174,18 @@ func (m *JobManager) CancelScan(sourceID int64) (Job, bool) {
 	return Job{}, false
 }
 
+// HasRunningForSource reports whether any running job targets sourceID or runs globally across sources.
+func (m *JobManager) HasRunningForSource(sourceID int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rj := range m.running {
+		if rj.job.SourceID == sourceID || (rj.job.Kind != "scan" && rj.job.SourceID == 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // List returns active jobs followed by recent completed/failed/cancelled jobs.
 func (m *JobManager) List() []Job {
 	m.mu.Lock()

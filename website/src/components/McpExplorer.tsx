@@ -15,21 +15,27 @@ type Tool = {
 };
 
 /*
- * The three "live" schemas mirror backend/internal/api/server.go (tools/list).
- * T8 schemas and every example result are illustrative and may change.
+ * Tool definitions mirror backend/internal/api/mcp.go (tools/list and tools/call).
+ * Example results below are illustrative.
  */
 const TOOLS: Tool[] = [
   {
     name: "taog_search_files",
     status: "live",
     description:
-      "Search indexed filenames, paths, OCR text, subtitles, and archive contents via SQLite FTS5.",
+      "Search indexed filenames, paths, OCR text, subtitles, and archive contents via SQLite FTS5 (weighted bm25 with compact snippets).",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string" } },
+      properties: {
+        query: { type: "string" },
+        scope: { type: "string", enum: ["all", "name"] },
+        source_id: { type: "integer" },
+        ext: { type: "string" },
+        limit: { type: "integer" },
+      },
       required: ["query"],
     },
-    args: { query: "lease agreement" },
+    args: { query: "lease agreement", scope: "all", limit: 25 },
     result: {
       query: "lease agreement",
       total: 3,
@@ -76,12 +82,12 @@ const TOOLS: Tool[] = [
   },
   {
     name: "taog_bitrot_status",
-    status: "t8",
+    status: "live",
     description:
-      "Report open and healed bit-rot events from the BLAKE3 scrubber, including verified donor provenance.",
+      "List integrity events by status from the BLAKE3 scrubber, including verified donor provenance.",
     inputSchema: {
       type: "object",
-      properties: { status: { type: "string", enum: ["open", "healed", "all"] } },
+      properties: { status: { type: "string", enum: ["open", "healed"] } },
     },
     args: { status: "open" },
     result: {
@@ -100,12 +106,12 @@ const TOOLS: Tool[] = [
   },
   {
     name: "taog_storage_tiers",
-    status: "t8",
+    status: "live",
     description:
-      "Break capacity into Hot, Warm, Cold, and Frozen tiers by modification age (<30d, <6mo, <2y, older).",
+      "Break capacity and file counts into Hot, Warm, Cold, and Frozen tiers by modification age (<30d, <6mo, <2y, older).",
     inputSchema: {
       type: "object",
-      properties: { source_id: { type: "integer", description: "Omit for all sources" } },
+      properties: {},
     },
     args: {},
     result: {
@@ -215,16 +221,14 @@ export function McpExplorer() {
                 {t.name}
               </span>
               <span
-                aria-label={t.status === "live" ? "registered" : "planned for T8"}
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${t.status === "live" ? "bg-verified" : "bg-signal"}`}
+                aria-label="live"
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-verified"
               />
             </button>
           );
         })}
         <p className="hidden px-4 py-4 font-mono text-[10.5px] leading-relaxed text-ash lg:block">
-          <span className="text-verified">●</span> registered in tools/list today
-          <br />
-          <span className="text-signal">●</span> lands with the T8 milestone
+          <span className="text-verified">●</span> live in tools/list &amp; tools/call
         </p>
       </div>
 
@@ -237,9 +241,7 @@ export function McpExplorer() {
         <div className="border-b border-line px-5 py-4">
           <div className="flex flex-wrap items-center gap-3">
             <h3 className="font-mono text-[15px] text-bone">{tool.name}</h3>
-            <StatusPill status={tool.status}>
-              {tool.status === "live" ? "Registered" : "T8 · Planned"}
-            </StatusPill>
+            <StatusPill status="live">Live</StatusPill>
           </div>
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-ash">{tool.description}</p>
         </div>

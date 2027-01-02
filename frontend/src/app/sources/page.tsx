@@ -6,20 +6,31 @@ import { TagsPanel } from "@/components/sources/TagsPanel";
 import {
   cancelScan,
   createSource,
+  deleteSource,
   fetchSources,
   formatBytes,
   formatDate,
   formatRelativeAge,
   triggerScan,
+  updateSource,
   type ScanProgressEvent,
   type SourceItem,
 } from "@/lib/api";
 import { useTaogEvents, type TaogEventEntry } from "@/lib/sse";
 
 const input = "w-full rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2 font-mono text-xs text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none";
+const compactInput = "w-full rounded border border-[#242927] bg-[#0b0d0c] px-2 py-1 font-mono text-xs text-[#f3f2ed] focus:border-[#f59e0b] focus:outline-none";
 const rowButton = "cursor-pointer rounded border px-2.5 py-1 font-mono text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-40";
 
 type ScanRequest = { state: "pending" } | { state: "queued" } | { state: "error"; message: string };
+
+interface EditDraft {
+  name: string;
+  host: string;
+  root_path: string;
+  io_concurrency: string;
+  cron_schedule: string;
+}
 
 function ScanProgress({ scan }: { scan: ScanProgressEvent }) {
   return (
@@ -54,6 +65,11 @@ export default function SourcesPage() {
   const [ioConcurrency, setIoConcurrency] = useState("2");
   const [cronSchedule, setCronSchedule] = useState("0 2 * * *");
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [draft, setDraft] = useState<EditDraft>({ name: "", host: "", root_path: "", io_concurrency: "2", cron_schedule: "" });
+  const [mutatingId, setMutatingId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   const loadSources = useCallback(async () => {
     try {
@@ -111,6 +127,70 @@ export default function SourcesPage() {
     }
   }
 
+  function beginEdit(src: SourceItem) {
+    setEditingId(src.id);
+    setConfirmDeleteId(null);
+    setDraft({
+      name: src.name,
+      host: src.host,
+      root_path: src.root_path,
+      io_concurrency: String(src.io_concurrency),
+      cron_schedule: src.cron_schedule,
+    });
+    setFeedback(null);
+  }
+
+  async function saveEdit(src: SourceItem) {
+    setMutatingId(src.id);
+    setFeedback(null);
+    try {
+      const updated = await updateSource(src.id, {
+        name: draft.name.trim(),
+        host: draft.host.trim(),
+        root_path: draft.root_path.trim(),
+        io_concurrency: Math.min(64, Math.max(1, Number(draft.io_concurrency) || 2)),
+        cron_schedule: draft.cron_schedule.trim(),
+      });
+      setSources((prev) => prev.map((item) => (item.id === updated.id ? updated : item)).sort((a, b) => a.name.localeCompare(b.name)));
+      setEditingId(null);
+      setFeedback({ type: "ok", text: `Updated source "${updated.name}".` });
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Failed to update source" });
+    } finally {
+      setMutatingId(null);
+    }
+  }
+
+  async function toggleEnabled(src: SourceItem) {
+    setMutatingId(src.id);
+    setFeedback(null);
+    try {
+      const updated = await updateSource(src.id, { enabled: !src.enabled });
+      setSources((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setFeedback({ type: "ok", text: `${updated.enabled ? "Enabled" : "Paused"} scheduled scans for "${updated.name}".` });
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Failed to update source" });
+    } finally {
+      setMutatingId(null);
+    }
+  }
+
+  async function confirmDelete(src: SourceItem) {
+    setMutatingId(src.id);
+    setFeedback(null);
+    try {
+      await deleteSource(src.id);
+      setSources((prev) => prev.filter((item) => item.id !== src.id));
+      setConfirmDeleteId(null);
+      if (editingId === src.id) setEditingId(null);
+      setFeedback({ type: "ok", text: `Removed source "${src.name}" and its indexed entries.` });
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Failed to delete source" });
+    } finally {
+      setMutatingId(null);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
@@ -120,7 +200,7 @@ export default function SourcesPage() {
         name: name.trim(),
         host: host.trim(),
         root_path: rootPath.trim(),
-        io_concurrency: Math.min(32, Math.max(1, Number(ioConcurrency) || 2)),
+        io_concurrency: Math.min(64, Math.max(1, Number(ioConcurrency) || 2)),
         cron_schedule: cronSchedule.trim(),
       });
       setSources((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
@@ -143,11 +223,11 @@ export default function SourcesPage() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="font-mono text-[11px] uppercase tracking-widest text-[#f59e0b]">
-              Tab 06 // Sources, Protected Paths & Virtual Tags
+              Tab 06 // Sources, Protected Paths &amp; Virtual Tags
             </p>
-            <h1 className="mt-1 text-xl font-semibold tracking-tight">Storage Sources & Remediation Guards</h1>
+            <h1 className="mt-1 text-xl font-semibold tracking-tight">Storage Sources &amp; Remediation Guards</h1>
             <p className="mt-2 text-sm text-[#8b948f]">
-              Register Unraid shares and mounted Linux/Windows host trees, trigger live scans, and fence off paths and tagged files from destructive remediation.
+              Register Unraid shares and mounted host trees, schedule automatic cron scans with post-scan snapshots, and fence off protected paths and tagged files.
             </p>
           </div>
           <span className={`whitespace-nowrap rounded border px-2 py-1 font-mono text-[11px] ${
@@ -182,7 +262,7 @@ export default function SourcesPage() {
           <div className="grid grid-cols-2 gap-3">
             <label className="block space-y-1">
               <span className="font-mono text-[11px] uppercase text-[#8b948f]">I/O Workers</span>
-              <input type="number" min={1} max={32} value={ioConcurrency} onChange={(e) => setIoConcurrency(e.target.value)} className={input} />
+              <input type="number" min={1} max={64} value={ioConcurrency} onChange={(e) => setIoConcurrency(e.target.value)} className={input} />
             </label>
             <label className="block space-y-1">
               <span className="font-mono text-[11px] uppercase text-[#8b948f]">Cron Schedule</span>
@@ -239,45 +319,105 @@ export default function SourcesPage() {
                     const scan = activeScans[src.id];
                     const scanRequest = scanRequests[src.id];
                     const busy = !!scan || scanRequest?.state === "pending";
+                    const editing = editingId === src.id;
+                    const mutating = mutatingId === src.id;
+                    const confirmingDelete = confirmDeleteId === src.id;
+
                     return (
                       <Fragment key={src.id}>
                         <tr className={`border-t border-[#242927] align-top hover:bg-[#0b0d0c]/60 ${scan ? "bg-[#f59e0b]/5" : ""}`}>
-                          <td className="px-4 py-2.5">
-                            <span className="text-[#f59e0b]">{src.name}</span>
-                            {!src.enabled && <span className="ml-2 rounded border border-[#242927] px-1 text-[10px] uppercase text-[#8b948f]">disabled</span>}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <div className="text-[#f3f2ed]">{src.host}</div>
-                            <div className="break-all text-[#8b948f]">{src.root_path}</div>
-                          </td>
-                          <td className="px-4 py-2.5 tabular-nums">{src.io_concurrency}</td>
-                          <td className="px-4 py-2.5 text-[#8b948f]">{src.cron_schedule || "manual"}</td>
-                          <td className="whitespace-nowrap px-4 py-2.5">
-                            {src.last_scan_at ? (
-                              <time dateTime={src.last_scan_at} title={formatDate(src.last_scan_at)} className="text-[#f3f2ed]">
-                                {formatRelativeAge(src.last_scan_at)}
-                              </time>
-                            ) : <span className="text-[#8b948f]">never</span>}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <div className="flex justify-end gap-1.5">
-                              {scan ? (
-                                <button type="button" onClick={() => void stopScan(src)}
-                                  className={`${rowButton} border-[#ef4444]/60 text-[#ef4444] hover:bg-[#ef4444]/10`}>
-                                  Cancel
-                                </button>
-                              ) : (
-                                <button type="button" onClick={() => void startScan(src)} disabled={busy}
-                                  className={`${rowButton} border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10`}>
-                                  {scanRequest?.state === "pending" ? "Starting…" : "Scan Now"}
-                                </button>
-                              )}
-                              <button type="button" onClick={() => void loadSources()}
-                                className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#8b948f] hover:text-[#f3f2ed]`}>
-                                Refresh
-                              </button>
-                            </div>
-                          </td>
+                          {editing ? (
+                            <>
+                              <td className="px-3 py-2">
+                                <input aria-label="Edit source name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={compactInput} />
+                              </td>
+                              <td className="space-y-1 px-3 py-2">
+                                <input aria-label="Edit source host" value={draft.host} onChange={(e) => setDraft({ ...draft, host: e.target.value })} className={compactInput} />
+                                <input aria-label="Edit source root path" value={draft.root_path} onChange={(e) => setDraft({ ...draft, root_path: e.target.value })} className={compactInput} />
+                              </td>
+                              <td className="px-3 py-2">
+                                <input type="number" min={1} max={64} aria-label="Edit workers" value={draft.io_concurrency} onChange={(e) => setDraft({ ...draft, io_concurrency: e.target.value })} className={`${compactInput} w-16`} />
+                              </td>
+                              <td className="px-3 py-2">
+                                <input aria-label="Edit cron schedule" value={draft.cron_schedule} onChange={(e) => setDraft({ ...draft, cron_schedule: e.target.value })} placeholder="manual" className={`${compactInput} w-28`} />
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[#8b948f]">
+                                {src.last_scan_at ? formatRelativeAge(src.last_scan_at) : "never"}
+                              </td>
+                              <td className="px-3 py-2">
+                                <div className="flex justify-end gap-1.5">
+                                  <button type="button" disabled={mutating} onClick={() => void saveEdit(src)}
+                                    className={`${rowButton} border-[#10b981]/60 text-[#10b981] hover:bg-[#10b981]/10`}>
+                                    {mutating ? "Saving…" : "Save"}
+                                  </button>
+                                  <button type="button" disabled={mutating} onClick={() => setEditingId(null)}
+                                    className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#8b948f] hover:text-[#f3f2ed]`}>
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </>
+                          ) : (
+                            <>
+                              <td className="px-4 py-2.5">
+                                <span className="text-[#f59e0b]">{src.name}</span>
+                                {!src.enabled && <span className="ml-2 rounded border border-[#242927] px-1 text-[10px] uppercase text-[#8b948f]">paused</span>}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="text-[#f3f2ed]">{src.host}</div>
+                                <div className="break-all text-[#8b948f]">{src.root_path}</div>
+                              </td>
+                              <td className="px-4 py-2.5 tabular-nums">{src.io_concurrency}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5 text-[#8b948f]">{src.cron_schedule || "manual"}</td>
+                              <td className="whitespace-nowrap px-4 py-2.5">
+                                {src.last_scan_at ? (
+                                  <time dateTime={src.last_scan_at} title={formatDate(src.last_scan_at)} className="text-[#f3f2ed]">
+                                    {formatRelativeAge(src.last_scan_at)}
+                                  </time>
+                                ) : <span className="text-[#8b948f]">never</span>}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <div className="flex flex-wrap justify-end gap-1.5">
+                                  {scan ? (
+                                    <button type="button" onClick={() => void stopScan(src)}
+                                      className={`${rowButton} border-[#ef4444]/60 text-[#ef4444] hover:bg-[#ef4444]/10`}>
+                                      Cancel
+                                    </button>
+                                  ) : (
+                                    <button type="button" onClick={() => void startScan(src)} disabled={busy || mutating}
+                                      className={`${rowButton} border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10`}>
+                                      {scanRequest?.state === "pending" ? "Starting…" : "Scan Now"}
+                                    </button>
+                                  )}
+                                  <button type="button" disabled={mutating} onClick={() => void toggleEnabled(src)}
+                                    className={`${rowButton} ${src.enabled ? "border-[#242927] text-[#8b948f] hover:border-[#f59e0b] hover:text-[#f59e0b]" : "border-[#10b981]/50 text-[#10b981] hover:bg-[#10b981]/10"}`}>
+                                    {src.enabled ? "Pause" : "Enable"}
+                                  </button>
+                                  <button type="button" disabled={mutating} onClick={() => beginEdit(src)}
+                                    className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#06b6d4] hover:text-[#06b6d4]`}>
+                                    Edit
+                                  </button>
+                                  {confirmingDelete ? (
+                                    <>
+                                      <button type="button" disabled={busy || mutating} onClick={() => void confirmDelete(src)}
+                                        className={`${rowButton} border-[#ef4444] bg-[#ef4444]/15 text-[#ef4444]`}>
+                                        {mutating ? "Deleting…" : "Confirm Delete"}
+                                      </button>
+                                      <button type="button" disabled={mutating} onClick={() => setConfirmDeleteId(null)}
+                                        className={`${rowButton} border-[#242927] text-[#8b948f]`}>
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button type="button" disabled={busy || mutating} onClick={() => setConfirmDeleteId(src.id)}
+                                      className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#ef4444] hover:text-[#ef4444]`}>
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </>
+                          )}
                         </tr>
                         {(scan || scanRequest?.state === "queued" || scanRequest?.state === "error") && (
                           <tr className={scan ? "bg-[#f59e0b]/5" : ""}>

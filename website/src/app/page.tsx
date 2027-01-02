@@ -106,10 +106,10 @@ const SUBSYSTEMS: Subsystem[] = [
   {
     code: "10",
     name: "Safe 6-Mode Remediation · Protected Paths · MCP",
-    body: "Quarantine, hardlink, symlink, delete, fix_extension, heal_bitrot — each planned as a dry run, never touching Protected Paths or #keep-forever files, and exposed over REST, SSE, and JSON-RPC 2.0 MCP.",
-    spec: "dry_run plans · protected_paths · POST /mcp",
-    status: "t8",
-    milestone: "T8",
+    body: "Quarantine, hardlink, symlink, delete, fix_extension, heal_bitrot — each planned as a dry run, never touching Protected Paths or #keep-forever files, with cancelable jobs, cron scheduling, optional API key auth, and JSON-RPC 2.0 MCP.",
+    spec: "dry_run plans · protected_paths · TAOG_API_KEY · POST /mcp",
+    status: "live",
+    milestone: "T8+",
   },
 ];
 
@@ -191,8 +191,8 @@ const MATRIX: { capability: string; marks: [Mark, Mark, Mark, Mark, Mark, Mark] 
   { capability: "Broken-file & bad-extension inspector", marks: ["full", "none", "none", "full", "none", "none"] },
   { capability: "Bit-rot detection & self-healing", marks: ["full", "none", "none", "none", "none", "none"] },
   { capability: "Treemaps, growth deltas, age tiers", marks: ["full", "partial", "full", "none", "none", "none"] },
-  { capability: "Reference paths & reviewable remediation", marks: ["progress", "none", "partial", "full", "full", "none"] },
-  { capability: "Built-in MCP endpoint for AI agents", marks: ["progress", "none", "none", "none", "none", "none"] },
+  { capability: "Reference paths & reviewable remediation", marks: ["full", "none", "partial", "full", "full", "none"] },
+  { capability: "Built-in MCP endpoint for AI agents", marks: ["full", "none", "none", "none", "none", "none"] },
   { capability: "Self-hosted web UI", marks: ["full", "full", "full", "none", "none", "partial"] },
 ];
 
@@ -552,19 +552,19 @@ export default function HomePage() {
                     ["Endpoint", "POST :8115/mcp"],
                     ["Transport", "JSON-RPC 2.0"],
                     ["Protocol", "2024-11-05"],
-                    ["Methods", "initialize · tools/list"],
-                    ["tools/call", "T8"],
+                    ["Methods", "initialize · tools/list · tools/call"],
+                    ["Auth", "Optional TAOG_API_KEY"],
                   ].map(([k, v]) => (
                     <div key={k} className="flex items-baseline justify-between gap-4 py-3">
                       <dt className="text-ash">{k}</dt>
-                      <dd className={v === "T8" ? "text-signal" : "text-bone"}>{v}</dd>
+                      <dd className="text-bone">{v}</dd>
                     </div>
                   ))}
                 </dl>
                 <p className="mt-5 text-sm leading-relaxed text-ash">
-                  Three tools are registered in <span className="font-mono text-bone">tools/list</span>{" "}
-                  today; bit-rot and tier tools plus <span className="font-mono text-bone">tools/call</span>{" "}
-                  execution arrive with T8.
+                  All five tools are live in both <span className="font-mono text-bone">tools/list</span>{" "}
+                  and <span className="font-mono text-bone">tools/call</span> — including weighted FTS5 search,
+                  growth deltas, reclaimable summaries, bit-rot status, and SQL storage tiers.
                 </p>
                 <Link
                   href="/docs/#mcp"

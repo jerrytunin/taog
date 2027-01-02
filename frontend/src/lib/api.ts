@@ -8,6 +8,7 @@ export interface HealthResponse {
   service: string;
   version: string;
   db: string;
+  auth_required?: boolean;
 }
 
 export interface StatsResponse {
@@ -34,6 +35,15 @@ export interface CreateSourcePayload {
   name: string;
   host: string;
   root_path: string;
+  io_concurrency?: number;
+  cron_schedule?: string;
+}
+
+export interface UpdateSourcePayload {
+  name?: string;
+  host?: string;
+  root_path?: string;
+  enabled?: boolean;
   io_concurrency?: number;
   cron_schedule?: string;
 }
@@ -326,10 +336,32 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
+export const API_KEY_STORAGE = "taog_api_key";
+
+export function getStoredApiKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(API_KEY_STORAGE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredApiKey(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    const trimmed = key.trim();
+    if (trimmed) window.localStorage.setItem(API_KEY_STORAGE, trimmed);
+    else window.localStorage.removeItem(API_KEY_STORAGE);
+  } catch {
+    // Ignore storage errors in restricted browser contexts.
+  }
+}
+
 type Query = Record<string, string | number | boolean | undefined>;
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "DELETE";
+  method?: "GET" | "POST" | "PATCH" | "DELETE";
   query?: Query;
   body?: unknown;
 }
@@ -340,10 +372,14 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     if (value !== undefined) params.set(name, String(value));
   }
   const url = `${API_BASE}/api/v1${path}${params.size ? `?${params}` : ""}`;
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  const apiKey = getStoredApiKey();
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
   const response = await fetch(url, {
     method: options.method ?? "GET",
     cache: "no-store",
-    headers: options.body === undefined ? undefined : { "Content-Type": "application/json" },
+    headers: Object.keys(headers).length ? headers : undefined,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   if (!response.ok) {
@@ -368,6 +404,14 @@ export async function fetchSources() {
 
 export function createSource(payload: CreateSourcePayload) {
   return request<SourceItem>("/sources", { method: "POST", body: payload });
+}
+
+export function updateSource(id: number, payload: UpdateSourcePayload) {
+  return request<SourceItem>(`/sources/${id}`, { method: "PATCH", body: payload });
+}
+
+export function deleteSource(id: number) {
+  return request<{ deleted: boolean; id: number }>(`/sources/${id}`, { method: "DELETE" });
 }
 
 export interface JobRecord {

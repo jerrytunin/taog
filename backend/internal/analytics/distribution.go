@@ -38,45 +38,68 @@ var categoryOrder = []string{
 	"Other",
 }
 
+const mpegTSMinBytes = 1 << 20 // 1 MiB threshold distinguishing MPEG-TS video from TypeScript source
+
 var extCategories = buildExtCategoryMap()
 
 func buildExtCategoryMap() map[string]string {
-	groups := map[string][]string{
-		"Video": {
-			"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
-			"ts", "m2ts", "mts", "vob", "ogv", "3gp", "3g2", "asf", "rmvb", "divx",
+	ordered := []struct {
+		category string
+		exts     []string
+	}{
+		{
+			category: "Video",
+			exts: []string{
+				"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpg", "mpeg",
+				"m2ts", "mts", "vob", "ogv", "3gp", "3g2", "asf", "rmvb", "divx",
+			},
 		},
-		"Images": {
-			"jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "avif", "heic", "heif",
-			"bmp", "tif", "tiff", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw",
-			"dng", "orf", "rw2", "psd", "xcf",
+		{
+			category: "Images",
+			exts: []string{
+				"jpg", "jpeg", "jpe", "jfif", "png", "gif", "webp", "avif", "heic", "heif",
+				"bmp", "tif", "tiff", "svg", "ico", "raw", "cr2", "cr3", "nef", "arw",
+				"dng", "orf", "rw2", "psd", "xcf",
+			},
 		},
-		"Audio": {
-			"mp3", "flac", "wav", "aac", "m4a", "ogg", "oga", "opus", "wma",
-			"aiff", "aif", "alac", "ape", "dsf", "dff", "mid", "midi",
+		{
+			category: "Audio",
+			exts: []string{
+				"mp3", "flac", "wav", "aac", "m4a", "ogg", "oga", "opus", "wma",
+				"aiff", "aif", "alac", "ape", "dsf", "dff", "mid", "midi",
+			},
 		},
-		"Archives": {
-			"zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
-			"zst", "lz4", "cab", "arj", "lzh", "dmg", "iso", "img", "qcow2",
-			"vmdk", "vdi", "vhd", "vhdx", "bin", "cue", "nrg", "pak",
+		{
+			category: "Archives",
+			exts: []string{
+				"zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz",
+				"zst", "lz4", "cab", "arj", "lzh", "dmg", "iso", "img", "qcow2",
+				"vmdk", "vdi", "vhd", "vhdx", "bin", "cue", "nrg", "pak",
+			},
 		},
-		"Documents": {
-			"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
-			"rtf", "epub", "mobi", "azw3", "djvu", "pages", "numbers", "key", "tex",
+		{
+			category: "Documents",
+			exts: []string{
+				"pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
+				"rtf", "epub", "mobi", "azw3", "djvu", "pages", "numbers", "key", "tex",
+			},
 		},
-		"Code/Text": {
-			"txt", "md", "markdown", "rst", "csv", "tsv", "log", "json", "jsonl",
-			"yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env", "srt", "vtt",
-			"ass", "ssa", "nfo", "go", "py", "js", "ts", "tsx", "jsx", "mjs", "cjs",
-			"rs", "c", "cpp", "cc", "h", "hpp", "cs", "java", "kt", "swift", "rb",
-			"php", "pl", "lua", "r", "sql", "sh", "bash", "zsh", "ps1", "bat", "cmd",
-			"html", "htm", "css", "scss", "sass", "less", "vue", "svelte",
+		{
+			category: "Code/Text",
+			exts: []string{
+				"txt", "md", "markdown", "rst", "csv", "tsv", "log", "json", "jsonl",
+				"yaml", "yml", "toml", "xml", "ini", "cfg", "conf", "env", "srt", "vtt",
+				"ass", "ssa", "nfo", "go", "py", "js", "tsx", "jsx", "mjs", "cjs",
+				"rs", "c", "cpp", "cc", "h", "hpp", "cs", "java", "kt", "swift", "rb",
+				"php", "pl", "lua", "r", "sql", "sh", "bash", "zsh", "ps1", "bat", "cmd",
+				"html", "htm", "css", "scss", "sass", "less", "vue", "svelte",
+			},
 		},
 	}
 	out := make(map[string]string, 200)
-	for cat, exts := range groups {
-		for _, ext := range exts {
-			out[ext] = cat
+	for _, group := range ordered {
+		for _, ext := range group.exts {
+			out[ext] = group.category
 		}
 	}
 	return out
@@ -87,6 +110,16 @@ func classifyExt(ext string) string {
 		return cat
 	}
 	return "Other"
+}
+
+func classifyExtWithSize(ext string, sizeBytes int64) string {
+	if ext == "ts" {
+		if sizeBytes >= mpegTSMinBytes {
+			return "Video"
+		}
+		return "Code/Text"
+	}
+	return classifyExt(ext)
 }
 
 func extractExt(relPath string) string {
@@ -159,10 +192,18 @@ func (e *DistributionEngine) ComputeFileTypes(ctx context.Context, sourceID int6
 	catStats := make(map[string]accum, len(categoryOrder))
 	extStats := make(map[string]accum, 128)
 	var totalFiles, totalBytes int64
+	var tsVideoBytes, tsCodeBytes int64
 
 	err := e.store.StreamFilePathsAndSizes(ctx, sourceID, func(relPath string, sizeBytes int64) {
 		ext := extractExt(relPath)
-		cat := classifyExt(ext)
+		cat := classifyExtWithSize(ext, sizeBytes)
+		if ext == "ts" {
+			if cat == "Video" {
+				tsVideoBytes += sizeBytes
+			} else {
+				tsCodeBytes += sizeBytes
+			}
+		}
 		displayExt := ext
 		if displayExt == "" {
 			displayExt = "(no ext)"
@@ -205,7 +246,16 @@ func (e *DistributionEngine) ComputeFileTypes(ctx context.Context, sourceID int6
 	extensions := make([]ExtensionBucket, 0, len(extStats))
 	for ext, st := range extStats {
 		cat := "Other"
-		if ext != "(no ext)" {
+		switch ext {
+		case "(no ext)":
+			cat = "Other"
+		case "ts":
+			if tsVideoBytes >= tsCodeBytes && tsVideoBytes > 0 {
+				cat = "Video"
+			} else {
+				cat = "Code/Text"
+			}
+		default:
 			cat = classifyExt(ext)
 		}
 		extensions = append(extensions, ExtensionBucket{

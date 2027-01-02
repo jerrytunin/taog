@@ -9,7 +9,9 @@ import {
   fetchHealth,
   fetchSources,
   formatBytes,
+  getStoredApiKey,
   jobKindLabel,
+  setStoredApiKey,
   type HealthResponse,
   type SourceItem,
 } from "@/lib/api";
@@ -34,15 +36,7 @@ function TaogHornMark() {
       aria-hidden="true"
       className="shrink-0"
     >
-      <rect
-        x="1"
-        y="1"
-        width="30"
-        height="30"
-        rx="5"
-        fill="#131615"
-        stroke="#242927"
-      />
+      <rect x="1" y="1" width="30" height="30" rx="5" fill="#131615" stroke="#242927" />
       <path
         d="M8 10L11 6L16 12L21 6L24 10L20 18L16 25L12 18L8 10Z"
         stroke="#f59e0b"
@@ -62,11 +56,20 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
   const [sources, setSources] = useState<SourceItem[]>([]);
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [hasKey, setHasKey] = useState(false);
 
   const sourceNames = useMemo(
     () => new Map(sources.map((s) => [s.id, s.name])),
     [sources],
   );
+
+  useEffect(() => {
+    const stored = getStoredApiKey();
+    setKeyInput(stored);
+    setHasKey(stored.length > 0);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -93,6 +96,21 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  function saveApiKey() {
+    setStoredApiKey(keyInput);
+    const trimmed = keyInput.trim();
+    setKeyInput(trimmed);
+    setHasKey(trimmed.length > 0);
+    setKeyOpen(false);
+  }
+
+  function clearApiKey() {
+    setStoredApiKey("");
+    setKeyInput("");
+    setHasKey(false);
+    setKeyOpen(false);
+  }
+
   return (
     <div className="min-h-screen bg-[#0b0d0c] text-[#f3f2ed] flex flex-col">
       <header className="border-b border-[#242927] bg-[#131615]">
@@ -113,6 +131,51 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
             <span className="hidden md:inline text-[#8b948f]">
               {health ? `v${health.version}` : "API :8115"}
             </span>
+            {health?.auth_required && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setKeyOpen((open) => !open)}
+                  className={`cursor-pointer whitespace-nowrap rounded border px-2 py-1 transition-colors ${
+                    hasKey ? "border-[#10b981]/50 text-[#10b981]" : "border-[#f59e0b]/60 text-[#f59e0b]"
+                  }`}
+                >
+                  {hasKey ? "API Key Set" : "API Key"}
+                </button>
+                {keyOpen && (
+                  <div className="absolute right-0 top-9 z-40 flex items-center gap-1.5 rounded border border-[#242927] bg-[#131615] p-2 shadow-xl">
+                    <input
+                      type="password"
+                      aria-label="Taog API Key"
+                      value={keyInput}
+                      onChange={(e) => setKeyInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") saveApiKey();
+                        if (e.key === "Escape") setKeyOpen(false);
+                      }}
+                      placeholder="TAOG_API_KEY"
+                      className="w-40 rounded border border-[#242927] bg-[#0b0d0c] px-2 py-1 text-xs text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={saveApiKey}
+                      className="cursor-pointer rounded bg-[#f59e0b] px-2 py-1 text-[11px] font-semibold text-[#0b0d0c]"
+                    >
+                      Save
+                    </button>
+                    {hasKey && (
+                      <button
+                        type="button"
+                        onClick={clearApiKey}
+                        className="cursor-pointer rounded border border-[#242927] px-2 py-1 text-[11px] text-[#8b948f] hover:border-[#ef4444] hover:text-[#ef4444]"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <span
               className={`inline-flex items-center gap-2 px-2.5 py-1 rounded border ${
                 offline

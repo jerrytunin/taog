@@ -181,7 +181,7 @@ function Endpoint({
   summary,
   children,
 }: {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
   status?: Status;
   summary: string;
@@ -192,7 +192,11 @@ function Endpoint({
       <header className="flex flex-wrap items-center gap-3 border-b border-line bg-panel px-4 py-3">
         <span
           className={`rounded-sm px-1.5 py-0.5 font-mono text-[10.5px] font-semibold tracking-wider ${
-            method === "GET" ? "bg-verified/15 text-verified" : "bg-signal/15 text-signal"
+            method === "GET"
+              ? "bg-verified/15 text-verified"
+              : method === "DELETE"
+                ? "bg-fault/15 text-fault"
+                : "bg-signal/15 text-signal"
           }`}
         >
           {method}
@@ -405,10 +409,7 @@ export default function DocsPage() {
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-3 text-[13px] text-ash">
               <span className="flex items-center gap-2">
-                <StatusPill status="live" /> available in v{VERSION}
-              </span>
-              <span className="flex items-center gap-2">
-                <StatusPill status="t8" /> lands with the Safe Remediation milestone
+                <StatusPill status="live" /> all documented endpoints and safeguards are live in v{VERSION}
               </span>
             </div>
           </div>
@@ -555,11 +556,11 @@ export default function DocsPage() {
                   ],
                   [
                     <C key="v">TAOG_QUARANTINE_DIR</C>,
-                    "—",
-                    <StatusPill key="s" status="t8" />,
+                    <C key="d">./data/quarantine</C>,
+                    <StatusPill key="s" status="live" />,
                     <>
                       Destination for the <C>quarantine</C> remediation mode. Files keep their
-                      relative path so they can be moved back. Suggested: <C>/data/quarantine</C>.
+                      relative path so they can be moved back. Compose sets <C>/data/quarantine</C>.
                     </>,
                   ],
                   [
@@ -581,6 +582,15 @@ export default function DocsPage() {
                     </>,
                   ],
                   [
+                    <C key="v">TAOG_EXCLUDE_DIRS</C>,
+                    "built-in list",
+                    <StatusPill key="s" status="live" />,
+                    <>
+                      Comma-separated directory exclude patterns skipped during scans (for example{" "}
+                      <C>.Trash-1000,node_modules</C>). Set <C>none</C> to disable defaults.
+                    </>,
+                  ],
+                  [
                     <C key="v">TAOG_CORS_ORIGIN</C>,
                     <C key="d">*</C>,
                     <StatusPill key="s" status="live" />,
@@ -592,21 +602,26 @@ export default function DocsPage() {
                   [
                     <C key="v">TAOG_WEBHOOK_URL</C>,
                     "—",
-                    <StatusPill key="s" status="t8" />,
-                    "Webhook or ntfy endpoint for bit-rot, scan, and remediation alerts.",
+                    <StatusPill key="s" status="live" />,
+                    "Optional webhook or ntfy endpoint for bit-rot, scan, and remediation alerts.",
+                  ],
+                  [
+                    <C key="v">TAOG_API_KEY</C>,
+                    "—",
+                    <StatusPill key="s" status="live" />,
+                    <>
+                      Optional token required via <C>Authorization: Bearer</C> or <C>X-API-Key</C>{" "}
+                      on mutating REST calls and <C>POST /mcp</C>. <C>GET /api/v1/health</C> stays open.
+                    </>,
                   ],
                   [
                     <C key="v">NEXT_PUBLIC_API_URL</C>,
                     <C key="d">http://localhost:8115</C>,
                     <StatusPill key="s" status="live" />,
-                    "Studio only: build-time API base URL compiled into the browser bundle.",
+                    "Studio only: build-time API base URL compiled into the browser bundle (empty uses Next.js proxy rewrites).",
                   ],
                 ]}
               />
-              <P>
-                Variables marked <B>T8</B> are reserved for the Safe Remediation milestone;{" "}
-                v{VERSION} ignores them, so setting them early is harmless.
-              </P>
             </Section>
 
             <Section id="mounts" index="2.2" title="Read-only host & NAS mounts">
@@ -683,12 +698,14 @@ export default function DocsPage() {
                   [<C key="f">host</C>, "string", "yes", <>Host label shown in results, e.g. <C>nas-01</C>.</>],
                   [<C key="f">root_path</C>, "string", "yes", "Absolute container path to index."],
                   [<C key="f">io_concurrency</C>, "integer", "no", <>Parallel I/O for this mount. Values below 1 become <C>2</C>.</>],
-                  [<C key="f">cron_schedule</C>, "string", "no", "Cron expression saved with the source."],
+                  [<C key="f">cron_schedule</C>, "string", "no", <>Validated 5-field cron expression (or <C>@hourly</C>, <C>@daily</C>, <C>@weekly</C>, <C>@monthly</C>, <C>@yearly</C>). Executed automatically by the built-in scheduler with post-scan snapshot capture.</>],
                 ]}
               />
               <P>
                 Unknown fields are rejected, and leading or trailing whitespace is trimmed from every
-                string.
+                string. Use <C>PATCH /api/v1/sources/&#123;id&#125;</C> to edit fields or toggle{" "}
+                <C>enabled</C>, and <C>DELETE /api/v1/sources/&#123;id&#125;</C> to remove an idle source
+                and its indexed rows in 500-row batches.
               </P>
             </Section>
 
@@ -704,16 +721,18 @@ export default function DocsPage() {
                     "CORS",
                     <>
                       <C>Access-Control-Allow-Origin</C> from <C>TAOG_CORS_ORIGIN</C>; methods{" "}
-                      <C>GET, POST, OPTIONS</C>; headers <C>Content-Type, Authorization</C>. Preflight{" "}
-                      <C>OPTIONS</C> returns 204.
+                      <C>GET, POST, PUT, PATCH, DELETE, OPTIONS</C>; headers{" "}
+                      <C>Content-Type, Authorization, X-API-Key</C>. Preflight <C>OPTIONS</C> returns 204.
                     </>,
                   ],
                   ["Timestamps", <>RFC 3339 UTC, e.g. <C>2026-11-27T19:02:11Z</C>.</>],
                 ]}
               />
-              <Callout tone="fault" title="No built-in authentication">
-                v{VERSION} does not authenticate requests. Keep <C>:8115</C> on a trusted network or
-                behind an authenticating reverse proxy such as SWAG with Authelia or Authentik.
+              <Callout tone="signal" title="Optional API key authentication">
+                Set <C>TAOG_API_KEY</C> to require <C>Authorization: Bearer &lt;key&gt;</C> or{" "}
+                <C>X-API-Key: &lt;key&gt;</C> on all mutating endpoints and <C>POST /mcp</C>.{" "}
+                <C>GET /api/v1/health</C> stays unauthenticated and reports <C>auth_required</C> so
+                the studio displays a header key prompt only when enabled.
               </Callout>
             </Section>
 
@@ -775,11 +794,81 @@ export default function DocsPage() {
                 />
               </Endpoint>
 
-              <Callout tone="signal" title="Arriving with T8">
-                The search, duplicate, perceptual, bit-rot, treemap, growth, and tiering engines are
-                implemented in the backend and gain public REST routes with the Safe Remediation
-                milestone. This page documents each route as it ships.
-              </Callout>
+              <Endpoint method="PATCH" path="/api/v1/sources/{id}" summary="Partially update name, host, root_path, enabled, io_concurrency (1–64), or cron_schedule.">
+                <Codes
+                  items={[
+                    ["200", "The updated source"],
+                    ["400", "Invalid ID, malformed JSON, empty required field, or invalid cron_schedule"],
+                    ["404", '{"error":"source not found"}'],
+                    ["409", '{"error":"source name already exists"}'],
+                  ]}
+                />
+              </Endpoint>
+
+              <Endpoint method="DELETE" path="/api/v1/sources/{id}" summary="Remove an idle source and delete its files in 500-row batches so FTS5 triggers stay responsive.">
+                <Codes
+                  items={[
+                    ["200", '{"deleted":true,"id":1}'],
+                    ["404", '{"error":"source not found"}'],
+                    ["409", '{"error":"cannot delete source while a job is running"}'],
+                  ]}
+                />
+              </Endpoint>
+
+              <H3>Full REST surface</H3>
+              <Table
+                head={["Group", "Endpoints", "Notes"]}
+                rows={[
+                  [
+                    "Jobs & Scans",
+                    <>
+                      <C>POST/DELETE /api/v1/sources/&#123;id&#125;/scan</C> · <C>GET /api/v1/jobs</C> ·{" "}
+                      <C>DELETE /api/v1/jobs/&#123;id&#125;</C>
+                    </>,
+                    <>Cancelable background jobs with SSE events. Heavy engine <C>POST .../run</C> routes accept <C>?async=true</C>.</>,
+                  ],
+                  [
+                    "Search & Files",
+                    <>
+                      <C>GET /api/v1/search</C> · <C>GET /api/v1/files/&#123;id&#125;</C> ·{" "}
+                      <C>GET /api/v1/thumbs/&#123;shard&#125;/&#123;file&#125;</C>
+                    </>,
+                    <>Weighted FTS5 search with <C>q</C>, <C>scope</C>, <C>source_id</C>, <C>ext</C>, <C>mime</C>, <C>min_size</C>, <C>max_size</C>, <C>limit</C>, <C>offset</C>.</>,
+                  ],
+                  [
+                    "Analytics",
+                    <>
+                      <C>GET /api/v1/analytics/treemap</C> · <C>size-distribution</C> · <C>file-types</C> ·{" "}
+                      <C>dir-files</C> · <C>growth</C> · <C>tiers</C> · <C>POST .../snapshots</C>
+                    </>,
+                    "Covering-index queries returning tier breakdowns, 9 logarithmic Pareto brackets, top extensions, and snapshot growth deltas.",
+                  ],
+                  [
+                    "Dedup & Media",
+                    <>
+                      <C>GET/POST /api/v1/dedup/exact</C> · <C>folders</C> ·{" "}
+                      <C>/api/v1/media/similar</C>
+                    </>,
+                    <>Exact BLAKE3, Merkle folder clones, and pHash/audio clustering with optional <C>limit</C>/<C>offset</C> pagination and <C>total</C>.</>,
+                  ],
+                  [
+                    "Integrity",
+                    <>
+                      <C>POST /api/v1/integrity/scrub</C> · <C>inspect</C> · <C>GET .../bitrot</C> ·{" "}
+                      <C>POST .../bitrot/&#123;id&#125;/heal</C> · <C>GET .../issues</C>
+                    </>,
+                    <>Scrub, donor-verified self-healing, and paginated health issues filtered by <C>kind=corrupt|mismatch</C>.</>,
+                  ],
+                  [
+                    "Guards & Remediation",
+                    <>
+                      <C>/api/v1/protected-paths</C> · <C>/api/v1/tags</C> ·{" "}
+                      <C>/api/v1/files/&#123;id&#125;/tags</C> · <C>POST /api/v1/remediate</C>
+                    </>,
+                    <>6-mode planner (<C>dry_run</C> first) enforcing Protected Paths and <C>#keep-forever</C> tags.</>,
+                  ],
+                ]}
+              />
             </Section>
 
             <Section id="sse" index="3.3" title="Server-sent events">
@@ -827,7 +916,7 @@ export default function DocsPage() {
                     </>,
                   ],
                   [<C key="m">tools/list</C>, <StatusPill key="s" status="live" />, "The registered tool catalog with JSON Schema inputs."],
-                  [<C key="m">tools/call</C>, <StatusPill key="s" status="t8" />, <>Executes a tool. Until T8 it answers <C>-32601</C>.</>],
+                  [<C key="m">tools/call</C>, <StatusPill key="s" status="live" />, "Executes any registered MCP tool and returns JSON text content."],
                 ]}
               />
 
@@ -859,16 +948,15 @@ export default function DocsPage() {
               <Table
                 head={["Tool", "Arguments", "Status"]}
                 rows={[
-                  [<C key="t">taog_search_files</C>, <C key="a">query: string</C>, <StatusPill key="s" status="live">Registered</StatusPill>],
-                  [<C key="t">taog_storage_growth</C>, <C key="a">window?: &quot;24h&quot; | &quot;7d&quot; | &quot;30d&quot;</C>, <StatusPill key="s" status="live">Registered</StatusPill>],
-                  [<C key="t">taog_reclaimable_summary</C>, "none", <StatusPill key="s" status="live">Registered</StatusPill>],
-                  [<C key="t">taog_bitrot_status</C>, <C key="a">status?: &quot;open&quot; | &quot;healed&quot; | &quot;all&quot;</C>, <StatusPill key="s" status="t8" />],
-                  [<C key="t">taog_storage_tiers</C>, <C key="a">source_id?: integer</C>, <StatusPill key="s" status="t8" />],
+                  [<C key="t">taog_search_files</C>, <C key="a">query, scope?, source_id?, ext?, limit?</C>, <StatusPill key="s" status="live" />],
+                  [<C key="t">taog_storage_growth</C>, <C key="a">window?: &quot;24h&quot; | &quot;7d&quot; | &quot;30d&quot;</C>, <StatusPill key="s" status="live" />],
+                  [<C key="t">taog_reclaimable_summary</C>, "none", <StatusPill key="s" status="live" />],
+                  [<C key="t">taog_bitrot_status</C>, <C key="a">status?: &quot;open&quot; | &quot;healed&quot;</C>, <StatusPill key="s" status="live" />],
+                  [<C key="t">taog_storage_tiers</C>, "none", <StatusPill key="s" status="live" />],
                 ]}
               />
               <P>
-                Registered tools appear in <C>tools/list</C> today; executing them through{" "}
-                <C>tools/call</C> ships with T8. Argument shapes for T8 tools may still change.
+                All five tools are live in both <C>tools/list</C> and <C>tools/call</C>.
               </P>
 
               <H3>Errors</H3>
@@ -900,9 +988,9 @@ export default function DocsPage() {
                 {(
                   [
                     ["Read-only mounts", "Kernel", "live", "Data mounted :ro cannot be written, full stop."],
-                    ["Protected Paths", "Index + planner", "t8", "Reference-only directories are never remediation targets."],
-                    ["#keep-forever tags", "Index + planner", "t8", "Pinned files are excluded from every plan."],
-                    ["Dry-run plans", "Planner", "t8", "Every action is previewed with exact ops and bytes first."],
+                    ["Protected Paths", "Index + planner", "live", "Reference-only directories are never remediation targets."],
+                    ["#keep-forever tags", "Index + planner", "live", "Pinned files are excluded from every plan."],
+                    ["Dry-run plans", "Planner", "live", "Every action is previewed with exact ops and bytes first."],
                     ["Donor verification", "Self-healer", "live", "Healing copies only bytes that verify on disk."],
                   ] as [string, string, Status, string][]
                 ).map(([name, by, status, text], i) => (
@@ -933,7 +1021,7 @@ export default function DocsPage() {
               </P>
             </Section>
 
-            <Section id="protected-paths" index="4.2" title="Protected Paths" status="t8">
+            <Section id="protected-paths" index="4.2" title="Protected Paths" status="live">
               <P>
                 A Protected Path is a <B>reference-only</B> directory. Files beneath it can be the
                 keeper in a duplicate group — never the target. Every remediation plan is validated
@@ -946,7 +1034,7 @@ export default function DocsPage() {
               </P>
             </Section>
 
-            <Section id="virtual-tags" index="4.3" title="#keep-forever virtual tags" status="t8">
+            <Section id="virtual-tags" index="4.3" title="#keep-forever virtual tags" status="live">
               <P>
                 Tags live in the index, never on disk: no extended attributes, no sidecar files, no
                 renames. <C>#keep-forever</C> pins a file so it is excluded from every remediation plan
@@ -960,7 +1048,7 @@ export default function DocsPage() {
               </P>
             </Section>
 
-            <Section id="remediation" index="4.4" title="Dry-run remediation" status="t8">
+            <Section id="remediation" index="4.4" title="Dry-run remediation" status="live">
               <P>
                 Every action is expressed as a plan. Submit it with <C>dry_run: true</C> to receive
                 the validated operation list and byte totals without touching disk, review it, then

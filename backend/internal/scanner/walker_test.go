@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -539,5 +540,73 @@ func TestStatFileID(t *testing.T) {
 	if d, n := statFileID(filepath.Join(dir, "nope"), nil); d != 0 || n != 0 {
 		// Unix with nil info returns (0,0); Windows open failure returns (0,0).
 		t.Fatalf("missing file should give (0,0), got (%d,%d)", d, n)
+	}
+}
+
+func TestScanSurvivesMountDeviceIDShiftAcrossReboots(t *testing.T) {
+	f := newWalkFixture(t, 2)
+	f.write("a.txt", []byte("alpha"))
+	f.write("b.txt", []byte("beta"))
+	f.write("c.txt", []byte("gamma"))
+
+	var currentDev atomic.Int64
+	currentDev.Store(48)
+	var inoMu sync.Mutex
+	inodes := map[string]int64{}
+	var nextIno int64 = 100
+	fakeStat := func(p string, _ fs.FileInfo) (int64, int64) {
+		inoMu.Lock()
+		defer inoMu.Unlock()
+		base := filepath.Base(p)
+		ino, ok := inodes[base]
+		if !ok {
+			nextIno++
+			ino = nextIno
+			inodes[base] = ino
+		}
+		return currentDev.Load(), ino
+	}
+
+	e := NewEngine(f.store, WithExtractor(&walkMockExtractor{}), WithStatFileID(fakeStat))
+	p1, err := f.scan(e, ScanOptions{})
+	if err != nil || p1.FilesIndexed != 3 {
+		t.Fatalf("scan 1 failed: %+v err=%v", p1, err)
+	}
+	rec, ok := f.record("a.txt")
+	if !ok {
+		t.Fatal("missing a.txt")
+	}
+	ph := int64(77)
+	if err := f.store.UpdateBLAKE3HashesBatch(t.Context(), map[int64]string{rec.ID: "hash-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.UpdatePHashesBatch(t.Context(), map[int64]int64{rec.ID: ph}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reboot #1 shifts mount st_dev 48 -> 52; add one new file.
+	currentDev.Store(52)
+	f.write("d.txt", []byte("delta"))
+	p2, err := f.scan(e, ScanOptions{})
+	if err != nil {
+		t.Fatalf("scan 2 failed: %v", err)
+	}
+	if p2.FilesSkipped != 3 || p2.FilesIndexed != 1 {
+		t.Fatalf("expected 3 skipped and 1 indexed after remount shift, got %+v", p2)
+	}
+	afterA, err := f.store.GetFileByID(t.Context(), rec.ID)
+	if err != nil || afterA.Blake3Hash != "hash-a" || afterA.PHash == nil || *afterA.PHash != ph || afterA.DeviceID != 48 {
+		t.Fatalf("hashes or canonical device lost on reboot #1: %+v err=%v", afterA, err)
+	}
+	afterD, ok := f.record("d.txt")
+	if !ok || afterD.DeviceID != 48 {
+		t.Fatalf("new file should inherit canonical mount device 48: %+v ok=%v", afterD, ok)
+	}
+
+	// Reboot #2 shifts mount st_dev 52 -> 99: all 4 unchanged rows must skip cleanly.
+	currentDev.Store(99)
+	p3, err := f.scan(e, ScanOptions{})
+	if err != nil || p3.FilesSkipped != 4 || p3.FilesIndexed != 0 {
+		t.Fatalf("scan 3 after second remount shift: %+v err=%v", p3, err)
 	}
 }

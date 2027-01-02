@@ -17,6 +17,8 @@ func TestDistributionAndSemanticTreemap(t *testing.T) {
 	file(t, s, a, "movies/poster.jpg", 200_000, now.Add(-60*day).UnixNano())
 	file(t, s, a, "docs/manual.pdf", 1_500_000, now.Add(-300*day).UnixNano())
 	file(t, s, a, "src/main.go", 4000, now.Add(-5*day).UnixNano())
+	file(t, s, a, "src/app.ts", 4000, now.Add(-5*day).UnixNano())
+	file(t, s, a, "captures/stream.ts", 50_000_000, now.Add(-5*day).UnixNano())
 	file(t, s, a, "empty", 0, 0)
 	file(t, s, b, "backup/disk.iso", 12_000_000_000, now.Add(-900*day).UnixNano())
 
@@ -25,7 +27,7 @@ func TestDistributionAndSemanticTreemap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sizeRep.TotalFiles != 6 || len(sizeRep.Buckets) != 9 {
+	if sizeRep.TotalFiles != 8 || len(sizeRep.Buckets) != 9 {
 		t.Fatalf("unexpected sizeRep totals: %+v", sizeRep)
 	}
 	if len(sizeRep.LargestFiles) != 2 || sizeRep.LargestFiles[0].RelPath != "backup/disk.iso" {
@@ -35,17 +37,26 @@ func TestDistributionAndSemanticTreemap(t *testing.T) {
 		t.Fatalf("unexpected brackets: %+v", sizeRep.Buckets)
 	}
 
-	typesRep, err := dist.ComputeFileTypes(t.Context(), 0, 3)
+	typesRep, err := dist.ComputeFileTypes(t.Context(), 0, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if typesRep.TotalFiles != 6 || len(typesRep.Categories) != 7 || len(typesRep.Extensions) != 3 {
+	if typesRep.TotalFiles != 8 || len(typesRep.Categories) != 7 || len(typesRep.Extensions) != 4 {
 		t.Fatalf("unexpected typesRep: %+v", typesRep)
 	}
 	if typesRep.Categories[0].Category != "Archives" || typesRep.Categories[1].Category != "Video" {
 		t.Fatalf("unexpected category ordering: %+v", typesRep.Categories)
 	}
-	if typesRep.Extensions[0].Ext != "iso" || typesRep.Extensions[1].Ext != "mkv" {
+	// Video gets clip.MKV + stream.ts (>= 1 MiB); Code/Text gets main.go + app.ts (< 1 MiB).
+	if typesRep.Categories[1].TotalBytes != 5_050_000_000 {
+		t.Fatalf("unexpected Video bytes: %+v", typesRep.Categories[1])
+	}
+	for _, cat := range typesRep.Categories {
+		if cat.Category == "Code/Text" && (cat.FileCount != 2 || cat.TotalBytes != 8000) {
+			t.Fatalf("unexpected Code/Text bucket: %+v", cat)
+		}
+	}
+	if typesRep.Extensions[0].Ext != "iso" || typesRep.Extensions[1].Ext != "mkv" || typesRep.Extensions[2].Ext != "ts" || typesRep.Extensions[2].Category != "Video" {
 		t.Fatalf("unexpected extensions ordering: %+v", typesRep.Extensions)
 	}
 
@@ -56,7 +67,7 @@ func TestDistributionAndSemanticTreemap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tree.DominantTier != "Frozen" || tree.FrozenBytes != 12_000_000_000 || tree.HotBytes != 5_000_004_000 {
+	if tree.DominantTier != "Frozen" || tree.FrozenBytes != 12_000_000_000 || tree.HotBytes != 5_050_008_000 {
 		t.Fatalf("unexpected root tier rollup: %+v", tree)
 	}
 	rootFiles, totalRoot, err := tm.ListDirectFiles(t.Context(), 0, "/", 10)

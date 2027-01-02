@@ -55,6 +55,15 @@ func WithExcludePatterns(patterns []string) Option {
 	}
 }
 
+// WithStatFileID overrides the (device_id, inode) lookup function used during scans (primarily for tests).
+func WithStatFileID(fn func(string, fs.FileInfo) (int64, int64)) Option {
+	return func(e *Engine) {
+		if fn != nil {
+			e.statID = fn
+		}
+	}
+}
+
 // Engine is the incremental filesystem scanner.
 type Engine struct {
 	store              *db.Store
@@ -64,22 +73,67 @@ type Engine struct {
 	defaultConcurrency int
 	batchSize          int
 	defaultExcludes    []string
+	statID             func(string, fs.FileInfo) (int64, int64)
 
 	mounts sync.Map // cleaned root path -> *mountLimiter
 }
 
 // NewEngine builds a scanner backed by store.
 func NewEngine(store *db.Store, opts ...Option) *Engine {
-	e := &Engine{store: store, batchSize: defaultBatchSize}
+	e := &Engine{store: store, batchSize: defaultBatchSize, statID: statFileID}
 	for _, o := range opts {
 		if o != nil {
 			o(e)
 		}
 	}
+	if e.statID == nil {
+		e.statID = statFileID
+	}
 	if e.batchSize < 1 {
 		e.batchSize = defaultBatchSize
 	}
 	return e
+}
+
+func (e *Engine) fileID(path string, info fs.FileInfo) (int64, int64) {
+	if e.statID != nil {
+		return e.statID(path, info)
+	}
+	return statFileID(path, info)
+}
+
+// establishedMountDevice detects when an entire CIFS/SMB mount's kernel st_dev changed across a
+// remount or reboot: if none of the indexed rows match rootDev and all non-zero indexed rows agree
+// on one previous device ID, return that previous ID so unchanged files keep their hashes.
+func establishedMountDevice(known map[string]db.FileFingerprint, rootDev int64) int64 {
+	if rootDev == 0 || len(known) == 0 {
+		return rootDev
+	}
+	var prevDev int64
+	for _, fp := range known {
+		if fp.DeviceID == 0 {
+			continue
+		}
+		if fp.DeviceID == rootDev {
+			return rootDev
+		}
+		if prevDev == 0 {
+			prevDev = fp.DeviceID
+		} else if fp.DeviceID != prevDev {
+			return rootDev
+		}
+	}
+	if prevDev != 0 {
+		return prevDev
+	}
+	return rootDev
+}
+
+func normalizeDeviceID(dev, rootDev, canonicalRootDev int64) int64 {
+	if dev != 0 && dev == rootDev && canonicalRootDev != 0 {
+		return canonicalRootDev
+	}
+	return dev
 }
 
 // NewDefaultEngine builds an Engine wired with the production content extractor
@@ -240,6 +294,8 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 	if err != nil {
 		return err
 	}
+	rootDev, _ := e.fileID(walkRoot, st)
+	canonicalRootDev := establishedMountDevice(known, rootDev)
 
 	limit := e.concurrency(opts, src)
 	limiter := e.limiterFor(root)
@@ -271,7 +327,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 				if pctx.Err() != nil {
 					continue // drain
 				}
-				rec, ok := e.processFile(pctx, src, opts, limiter, limit, job, &cnt)
+				rec, ok := e.processFile(pctx, src, opts, limiter, limit, rootDev, canonicalRootDev, job, &cnt)
 				if !ok {
 					continue
 				}
@@ -335,7 +391,8 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 		cnt.bytes.Add(info.Size())
 
 		if fp, ok := known[relPath]; ok && fp.SizeBytes == info.Size() && fp.MtimeNS == info.ModTime().UnixNano() {
-			dev, ino := statFileID(path, info)
+			dev, ino := e.fileID(path, info)
+			dev = normalizeDeviceID(dev, rootDev, canonicalRootDev)
 			if fp.DeviceID == dev && fp.Inode == ino {
 				cnt.skipped.Add(1)
 				prog.emit(relPath, false)
@@ -460,7 +517,7 @@ func (e *Engine) writeBatches(ctx context.Context, in <-chan db.FileRecord, cnt 
 	}
 }
 
-func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOptions, limiter *mountLimiter, limit int, job fileJob, cnt *counters) (db.FileRecord, bool) {
+func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOptions, limiter *mountLimiter, limit int, rootDev, canonicalRootDev int64, job fileJob, cnt *counters) (db.FileRecord, bool) {
 	if err := limiter.acquire(ctx, limit); err != nil {
 		return db.FileRecord{}, false
 	}
@@ -471,7 +528,8 @@ func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOption
 
 	name := job.info.Name()
 	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
-	dev, ino := statFileID(job.absPath, job.info)
+	dev, ino := e.fileID(job.absPath, job.info)
+	dev = normalizeDeviceID(dev, rootDev, canonicalRootDev)
 
 	sniff, err := SniffFile(job.absPath, name)
 	if err != nil {

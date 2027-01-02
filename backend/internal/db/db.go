@@ -47,6 +47,16 @@ type CreateSourceInput struct {
 	CronSchedule  string `json:"cron_schedule"`
 }
 
+// UpdateSourceInput defines mutable fields for an existing scan source.
+type UpdateSourceInput struct {
+	Name          *string `json:"name"`
+	Host          *string `json:"host"`
+	RootPath      *string `json:"root_path"`
+	Enabled       *bool   `json:"enabled"`
+	IOConcurrency *int    `json:"io_concurrency"`
+	CronSchedule  *string `json:"cron_schedule"`
+}
+
 // Stats summarizes indexed storage counts and integrity health.
 type Stats struct {
 	SourceCount        int64 `json:"source_count"`
@@ -174,23 +184,19 @@ func (s *Store) JournalMode(ctx context.Context) (string, error) {
 }
 
 // Stats returns aggregate counts across sources, files, protected paths, and open bit-rot alerts.
+// Uses a single covering-index pass over files (idx_files_size) for COUNT(*) and SUM(size_bytes).
 func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	var out Stats
-	query := `
+	if err := s.ro.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files`).
+		Scan(&out.FileCount, &out.TotalBytes); err != nil {
+		return Stats{}, err
+	}
+	if err := s.ro.QueryRowContext(ctx, `
 		SELECT
 			(SELECT COUNT(*) FROM sources),
-			(SELECT COUNT(*) FROM files),
-			(SELECT COALESCE(SUM(size_bytes), 0) FROM files),
 			(SELECT COUNT(*) FROM protected_paths),
 			(SELECT COUNT(*) FROM bitrot_events WHERE status != 'healed')
-	`
-	if err := s.ro.QueryRowContext(ctx, query).Scan(
-		&out.SourceCount,
-		&out.FileCount,
-		&out.TotalBytes,
-		&out.ProtectedPathCount,
-		&out.BitRotOpenCount,
-	); err != nil {
+	`).Scan(&out.SourceCount, &out.ProtectedPathCount, &out.BitRotOpenCount); err != nil {
 		return Stats{}, err
 	}
 	return out, nil
@@ -276,4 +282,94 @@ func (s *Store) CreateSource(ctx context.Context, input CreateSourceInput) (Sour
 	}
 	out.Enabled = enabled == 1
 	return out, nil
+}
+
+// UpdateSource applies partial mutations to an existing source and returns the updated row.
+func (s *Store) UpdateSource(ctx context.Context, id int64, input UpdateSourceInput) (Source, error) {
+	current, err := s.GetSource(ctx, id)
+	if err != nil {
+		return Source{}, err
+	}
+	if input.Name != nil {
+		current.Name = strings.TrimSpace(*input.Name)
+	}
+	if input.Host != nil {
+		current.Host = strings.TrimSpace(*input.Host)
+	}
+	if input.RootPath != nil {
+		current.RootPath = strings.TrimSpace(*input.RootPath)
+	}
+	if input.Enabled != nil {
+		current.Enabled = *input.Enabled
+	}
+	if input.IOConcurrency != nil {
+		current.IOConcurrency = *input.IOConcurrency
+	}
+	if input.CronSchedule != nil {
+		current.CronSchedule = strings.TrimSpace(*input.CronSchedule)
+	}
+	if current.Name == "" || current.Host == "" || current.RootPath == "" {
+		return Source{}, errors.New("name, host, and root_path are required")
+	}
+	if current.IOConcurrency < 1 {
+		return Source{}, errors.New("io_concurrency must be at least 1")
+	}
+
+	_, err = s.sql.ExecContext(ctx, `
+		UPDATE sources
+		SET name = ?, host = ?, root_path = ?, enabled = ?, io_concurrency = ?, cron_schedule = ?
+		WHERE id = ?
+	`, current.Name, current.Host, current.RootPath, boolInt(current.Enabled), current.IOConcurrency, current.CronSchedule, id)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return Source{}, ErrDuplicateSource
+		}
+		return Source{}, err
+	}
+	return s.GetSource(ctx, id)
+}
+
+// DeleteSource removes a source and deletes its files in 500-row batches so FTS5 delete triggers
+// never hold a long write lock on multi-hundred-thousand-file shares.
+func (s *Store) DeleteSource(ctx context.Context, id int64) error {
+	if _, err := s.GetSource(ctx, id); err != nil {
+		return err
+	}
+	rows, err := s.ro.QueryContext(ctx, `SELECT id FROM files WHERE source_id = ?`, id)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var fileID int64
+		if err := rows.Scan(&fileID); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ids = append(ids, fileID)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	for start := 0; start < len(ids); start += deleteBatchSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		end := start + deleteBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if _, err := s.deleteFileBatch(ctx, id, ids[start:end]); err != nil {
+			return err
+		}
+	}
+
+	res, err := s.sql.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	return requireAffected(res, ErrSourceNotFound)
 }

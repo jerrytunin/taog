@@ -24,6 +24,7 @@ func main() {
 	defer store.Close()
 
 	handler := api.NewServer(cfg, store)
+	handler.StartScheduler()
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           handler,

@@ -273,6 +273,11 @@ func TestHotQueryPlansUseCoveringAndPartialIndexes(t *testing.T) {
 			sql:  `SELECT id, size_bytes FROM files WHERE source_id = 1 AND rel_path >= 'a/' AND rel_path < 'a0' AND instr(substr(rel_path, 3), '/') = 0`,
 			want: "COVERING INDEX idx_files_source_meta",
 		},
+		{
+			name: "stats_files",
+			sql:  `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files`,
+			want: "COVERING INDEX idx_files_size",
+		},
 	}
 
 	for _, tc := range cases {

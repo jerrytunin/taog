@@ -10,6 +10,7 @@ import (
 type Config struct {
 	QuarantineDir   string
 	WebhookURL      string
+	APIKey          string
 	Addr            string
 	DBPath          string
 	ThumbDir        string
@@ -24,6 +25,7 @@ func Load() Config {
 	return Config{
 		QuarantineDir:   envOrDefault("TAOG_QUARANTINE_DIR", "./data/quarantine"),
 		WebhookURL:      os.Getenv("TAOG_WEBHOOK_URL"),
+		APIKey:          strings.TrimSpace(os.Getenv("TAOG_API_KEY")),
 		Addr:            envOrDefault("TAOG_ADDR", ":8115"),
 		DBPath:          envOrDefault("TAOG_DB_PATH", "./data/taog.db"),
 		ThumbDir:        envOrDefault("TAOG_THUMB_DIR", "./data/thumbs"),

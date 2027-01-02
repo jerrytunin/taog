@@ -260,29 +260,13 @@ func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/webp")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
-func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
-		writeError(w, 400, "invalid source ID")
-		return
-	}
-	if _, err := s.store.GetSource(r.Context(), id); err != nil {
-		respond(w, nil, err)
-		return
-	}
-	isSync := r.URL.Query().Get("sync") == "true"
-	parent := s.baseCtx
-	if isSync {
-		parent = r.Context()
+func (s *Server) startSourceScan(parent context.Context, id int64, isSync bool) (Job, error) {
+	if _, err := s.store.GetSource(parent, id); err != nil {
+		return Job{}, err
 	}
 	job, scanCtx, finish, err := s.jobs.Start(parent, "scan", id)
-	if errors.Is(err, ErrJobConflict) {
-		writeError(w, 409, "scan already running")
-		return
-	}
 	if err != nil {
-		respond(w, nil, err)
-		return
+		return Job{}, err
 	}
 	s.hub.Publish("job_started", job)
 	slog.Info("scan started", "job_id", job.ID, "source_id", id, "sync", isSync)
@@ -315,11 +299,36 @@ func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
 		return err
 	}
 	if isSync {
-		err := run()
+		return job, run()
+	}
+	go func() { _ = run() }()
+	return job, nil
+}
+
+func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, 400, "invalid source ID")
+		return
+	}
+	isSync := r.URL.Query().Get("sync") == "true"
+	parent := s.baseCtx
+	if isSync {
+		parent = r.Context()
+	}
+	job, err := s.startSourceScan(parent, id, isSync)
+	if errors.Is(err, ErrJobConflict) {
+		writeError(w, 409, "scan already running")
+		return
+	}
+	if isSync {
 		respond(w, object{"source_id": id, "status": "complete"}, err)
 		return
 	}
-	go func() { _ = run() }()
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
 	writeJSON(w, 202, object{"source_id": id, "status": "accepted", "job_id": job.ID})
 }
 func (s *Server) operation(r *http.Request, path string) (any, error) {
