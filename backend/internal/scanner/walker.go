@@ -102,31 +102,31 @@ func (e *Engine) fileID(path string, info fs.FileInfo) (int64, int64) {
 	return statFileID(path, info)
 }
 
-// establishedMountDevice detects when an entire CIFS/SMB mount's kernel st_dev changed across a
-// remount or reboot: if none of the indexed rows match rootDev and all non-zero indexed rows agree
-// on one previous device ID, return that previous ID so unchanged files keep their hashes.
+// establishedMountDevice detects when a CIFS/SMB mount's kernel st_dev changed across a remount or
+// reboot (including sources with mixed historical device IDs from interrupted post-reboot scans)
+// and returns the dominant non-zero device ID so unchanged files keep their hashes.
 func establishedMountDevice(known map[string]db.FileFingerprint, rootDev int64) int64 {
 	if rootDev == 0 || len(known) == 0 {
 		return rootDev
 	}
-	var prevDev int64
+	counts := make(map[int64]int)
 	for _, fp := range known {
-		if fp.DeviceID == 0 {
-			continue
-		}
-		if fp.DeviceID == rootDev {
-			return rootDev
-		}
-		if prevDev == 0 {
-			prevDev = fp.DeviceID
-		} else if fp.DeviceID != prevDev {
-			return rootDev
+		if fp.DeviceID != 0 {
+			counts[fp.DeviceID]++
 		}
 	}
-	if prevDev != 0 {
-		return prevDev
+	if len(counts) == 0 {
+		return rootDev
 	}
-	return rootDev
+	var bestDev int64
+	bestCount := -1
+	for dev, n := range counts {
+		if n > bestCount || (n == bestCount && (dev == rootDev || (bestDev != rootDev && dev < bestDev))) {
+			bestDev = dev
+			bestCount = n
+		}
+	}
+	return bestDev
 }
 
 func normalizeDeviceID(dev, rootDev, canonicalRootDev int64) int64 {
@@ -391,9 +391,11 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 		cnt.bytes.Add(info.Size())
 
 		if fp, ok := known[relPath]; ok && fp.SizeBytes == info.Size() && fp.MtimeNS == info.ModTime().UnixNano() {
-			dev, ino := e.fileID(path, info)
-			dev = normalizeDeviceID(dev, rootDev, canonicalRootDev)
-			if fp.DeviceID == dev && fp.Inode == ino {
+			rawDev, ino := e.fileID(path, info)
+			dev := normalizeDeviceID(rawDev, rootDev, canonicalRootDev)
+			sameIdentity := (fp.DeviceID == dev && fp.Inode == ino) ||
+				(rawDev != 0 && rawDev == rootDev && ino != 0 && fp.Inode == ino)
+			if sameIdentity {
 				cnt.skipped.Add(1)
 				prog.emit(relPath, false)
 				return nil

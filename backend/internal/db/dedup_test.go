@@ -93,13 +93,12 @@ func TestUpdateHashBatchesAndExactDuplicates(t *testing.T) {
 	}
 
 	// Other columns, and the FTS index, must be untouched.
-	var partial, b3, text string
-	if err := store.sql.QueryRowContext(ctx, `SELECT partial_hash, blake3_hash, extracted_text FROM files WHERE id=?`, ids[0]).
-		Scan(&partial, &b3, &text); err != nil {
+	got, err := store.GetFileByID(ctx, ids[0])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if partial != "p1" || b3 != "h1" || text != "hello a.txt" {
-		t.Fatalf("columns: %q %q %q", partial, b3, text)
+	if got.PartialHash != "p1" || got.Blake3Hash != "h1" || got.ExtractedText != "hello a.txt" {
+		t.Fatalf("columns: %q %q %q", got.PartialHash, got.Blake3Hash, got.ExtractedText)
 	}
 	hits, err := store.SearchFiles(ctx, "a.txt", 10)
 	if err != nil || len(hits) != 1 {

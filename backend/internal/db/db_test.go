@@ -56,6 +56,13 @@ func TestOpenWALAndSources(t *testing.T) {
 	}
 }
 
+func assertFTSIntegrity(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.sql.ExecContext(context.Background(), `INSERT INTO files_fts(files_fts) VALUES('integrity-check')`); err != nil {
+		t.Fatalf("FTS5 integrity-check failed: %v", err)
+	}
+}
+
 func TestFTS5TriggerSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,6 +72,10 @@ func TestFTS5TriggerSync(t *testing.T) {
 		t.Fatalf("Open() failed: %v", err)
 	}
 	defer store.Close()
+
+	if store.HasInlineExtractedText() {
+		t.Fatal("expected fresh DB to use split file_texts schema")
+	}
 
 	src, err := store.CreateSource(ctx, CreateSourceInput{
 		Name:     "manuals",
@@ -76,13 +87,21 @@ func TestFTS5TriggerSync(t *testing.T) {
 	}
 
 	res, err := store.sql.ExecContext(ctx, `
-		INSERT INTO files (source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode, extracted_text)
-		VALUES (?, 'ecu/bosch_me7.pdf', 'bosch_me7.pdf', 'pdf', 4096, 1700000000, 1, 9001, 'ignition timing map checksum')
+		INSERT INTO files (source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode)
+		VALUES (?, 'ecu/bosch_me7.pdf', 'bosch_me7.pdf', 'pdf', 4096, 1700000000, 1, 9001)
 	`, src.ID)
 	if err != nil {
 		t.Fatalf("insert file failed: %v", err)
 	}
 	fileID, _ := res.LastInsertId()
+	assertFTSIntegrity(t, store)
+
+	if _, err := store.sql.ExecContext(ctx, `
+		INSERT INTO file_texts (file_id, extracted_text) VALUES (?, 'ignition timing map checksum')
+	`, fileID); err != nil {
+		t.Fatalf("insert file_texts failed: %v", err)
+	}
+	assertFTSIntegrity(t, store)
 
 	var matched int
 	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'checksum'`).Scan(&matched); err != nil {
@@ -92,30 +111,64 @@ func TestFTS5TriggerSync(t *testing.T) {
 		t.Fatalf("expected 1 FTS5 match after insert, got %d", matched)
 	}
 
-	if _, err := store.sql.ExecContext(ctx, `UPDATE files SET extracted_text = 'fuel rail calibration' WHERE id = ?`, fileID); err != nil {
-		t.Fatalf("update file failed: %v", err)
+	// Non-FTS column updates (hashes, flags) must keep FTS5 intact.
+	if _, err := store.sql.ExecContext(ctx, `UPDATE files SET blake3_hash = 'abc123', partial_hash = 'p1', phash = 99 WHERE id = ?`, fileID); err != nil {
+		t.Fatalf("update hash columns failed: %v", err)
 	}
-	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'checksum'`).Scan(&matched); err != nil {
-		t.Fatalf("FTS5 match old token failed: %v", err)
-	}
-	if matched != 0 {
-		t.Fatalf("expected 0 FTS5 matches for old token after update, got %d", matched)
-	}
-	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'calibration'`).Scan(&matched); err != nil {
-		t.Fatalf("FTS5 match new token failed: %v", err)
-	}
-	if matched != 1 {
-		t.Fatalf("expected 1 FTS5 match for new token after update, got %d", matched)
+	assertFTSIntegrity(t, store)
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'checksum'`).Scan(&matched); err != nil || matched != 1 {
+		t.Fatalf("FTS5 lost match after hash update: matched=%d err=%v", matched, err)
 	}
 
+	// Updating file_texts swaps indexed text cleanly.
+	if _, err := store.sql.ExecContext(ctx, `UPDATE file_texts SET extracted_text = 'fuel rail calibration' WHERE file_id = ?`, fileID); err != nil {
+		t.Fatalf("update file_texts failed: %v", err)
+	}
+	assertFTSIntegrity(t, store)
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'checksum'`).Scan(&matched); err != nil || matched != 0 {
+		t.Fatalf("expected 0 FTS5 matches for old token after text update, got %d (err=%v)", matched, err)
+	}
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'calibration'`).Scan(&matched); err != nil || matched != 1 {
+		t.Fatalf("expected 1 FTS5 match for new token after text update, got %d (err=%v)", matched, err)
+	}
+
+	// Renaming updates filename/rel_path while preserving file_texts tokens.
+	if _, err := store.sql.ExecContext(ctx, `UPDATE files SET filename = 'simos18.pdf', rel_path = 'ecu/simos18.pdf' WHERE id = ?`, fileID); err != nil {
+		t.Fatalf("rename file failed: %v", err)
+	}
+	assertFTSIntegrity(t, store)
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'simos18'`).Scan(&matched); err != nil || matched != 1 {
+		t.Fatalf("expected rename match for simos18, got %d (err=%v)", matched, err)
+	}
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'bosch_me7'`).Scan(&matched); err != nil || matched != 0 {
+		t.Fatalf("expected old filename removed from FTS5, got %d (err=%v)", matched, err)
+	}
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'calibration'`).Scan(&matched); err != nil || matched != 1 {
+		t.Fatalf("expected text token kept after rename, got %d (err=%v)", matched, err)
+	}
+
+	// Deleting from file_texts removes text tokens while keeping filename searchable.
+	if _, err := store.sql.ExecContext(ctx, `DELETE FROM file_texts WHERE file_id = ?`, fileID); err != nil {
+		t.Fatalf("delete file_texts failed: %v", err)
+	}
+	assertFTSIntegrity(t, store)
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'calibration'`).Scan(&matched); err != nil || matched != 0 {
+		t.Fatalf("expected text token cleared after file_texts delete, got %d (err=%v)", matched, err)
+	}
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'simos18'`).Scan(&matched); err != nil || matched != 1 {
+		t.Fatalf("expected filename to stay searchable after file_texts delete, got %d (err=%v)", matched, err)
+	}
+
+	// Re-insert text then delete the parent file row: files_bd must run before ON DELETE CASCADE.
+	if _, err := store.sql.ExecContext(ctx, `INSERT INTO file_texts (file_id, extracted_text) VALUES (?, 'boost target table')`, fileID); err != nil {
+		t.Fatalf("re-insert file_texts failed: %v", err)
+	}
 	if _, err := store.sql.ExecContext(ctx, `DELETE FROM files WHERE id = ?`, fileID); err != nil {
 		t.Fatalf("delete file failed: %v", err)
 	}
-	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'calibration'`).Scan(&matched); err != nil {
-		t.Fatalf("FTS5 match after delete failed: %v", err)
-	}
-	if matched != 0 {
-		t.Fatalf("expected 0 FTS5 matches after delete, got %d", matched)
+	assertFTSIntegrity(t, store)
+	if err := store.sql.QueryRowContext(ctx, `SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'boost'`).Scan(&matched); err != nil || matched != 0 {
+		t.Fatalf("expected 0 FTS5 matches after file delete, got %d (err=%v)", matched, err)
 	}
 
 	stats, err := store.Stats(ctx)
@@ -277,6 +330,11 @@ func TestHotQueryPlansUseCoveringAndPartialIndexes(t *testing.T) {
 			name: "stats_files",
 			sql:  `SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM files`,
 			want: "COVERING INDEX idx_files_size",
+		},
+		{
+			name: "dedup_size",
+			sql:  `SELECT size_bytes FROM files WHERE is_corrupt = 0 AND size_bytes > 0 GROUP BY size_bytes HAVING COUNT(*) > 1`,
+			want: "COVERING INDEX idx_files_dedup_size",
 		},
 	}
 

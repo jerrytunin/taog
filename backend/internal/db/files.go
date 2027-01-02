@@ -51,7 +51,7 @@ type FileFingerprint struct {
 	Inode     int64
 }
 
-const upsertSQL = `
+const legacyUpsertSQL = `
 INSERT INTO files (
 	source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
 	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, extracted_text, updated_at
@@ -80,6 +80,41 @@ ON CONFLICT(source_id, rel_path) DO UPDATE SET
 		THEN NULL ELSE files.phash END
 RETURNING id`
 
+const upsertSplitSQL = `
+INSERT INTO files (
+	source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
+	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(source_id, rel_path) DO UPDATE SET
+	filename = excluded.filename,
+	ext = excluded.ext,
+	size_bytes = excluded.size_bytes,
+	mtime_ns = excluded.mtime_ns,
+	device_id = excluded.device_id,
+	inode = excluded.inode,
+	magic_mime = excluded.magic_mime,
+	ext_mismatch = excluded.ext_mismatch,
+	is_corrupt = excluded.is_corrupt,
+	thumb_path = CASE WHEN excluded.thumb_path != '' THEN excluded.thumb_path ELSE files.thumb_path END,
+	updated_at = excluded.updated_at,
+	partial_hash = CASE WHEN files.size_bytes != excluded.size_bytes OR files.mtime_ns != excluded.mtime_ns
+		OR files.device_id != excluded.device_id OR files.inode != excluded.inode
+		THEN '' ELSE files.partial_hash END,
+	blake3_hash = CASE WHEN files.size_bytes != excluded.size_bytes OR files.mtime_ns != excluded.mtime_ns
+		OR files.device_id != excluded.device_id OR files.inode != excluded.inode
+		THEN '' ELSE files.blake3_hash END,
+	phash = CASE WHEN files.size_bytes != excluded.size_bytes OR files.mtime_ns != excluded.mtime_ns
+		OR files.device_id != excluded.device_id OR files.inode != excluded.inode
+		THEN NULL ELSE files.phash END
+RETURNING id`
+
+const upsertTextSQL = `
+INSERT INTO file_texts (file_id, extracted_text) VALUES (?, ?)
+ON CONFLICT(file_id) DO UPDATE SET extracted_text = excluded.extracted_text
+WHERE file_texts.extracted_text != excluded.extracted_text`
+
+const deleteTextSQL = `DELETE FROM file_texts WHERE file_id = ?`
+
 func boolInt(b bool) int {
 	if b {
 		return 1
@@ -87,7 +122,7 @@ func boolInt(b bool) int {
 	return 0
 }
 
-func upsertArgs(rec FileRecord) []any {
+func legacyUpsertArgs(rec FileRecord) []any {
 	updated := rec.UpdatedAt
 	if updated == "" {
 		updated = time.Now().UTC().Format(timeLayout)
@@ -100,6 +135,22 @@ func upsertArgs(rec FileRecord) []any {
 		rec.SourceID, rec.RelPath, rec.Filename, rec.Ext, rec.SizeBytes, rec.MtimeNS, rec.DeviceID, rec.Inode,
 		rec.MagicMime, boolInt(rec.ExtMismatch), boolInt(rec.IsCorrupt), rec.PartialHash, rec.Blake3Hash, phash,
 		rec.ThumbPath, rec.ExtractedText, updated,
+	}
+}
+
+func upsertSplitArgs(rec FileRecord) []any {
+	updated := rec.UpdatedAt
+	if updated == "" {
+		updated = time.Now().UTC().Format(timeLayout)
+	}
+	var phash any
+	if rec.PHash != nil {
+		phash = *rec.PHash
+	}
+	return []any{
+		rec.SourceID, rec.RelPath, rec.Filename, rec.Ext, rec.SizeBytes, rec.MtimeNS, rec.DeviceID, rec.Inode,
+		rec.MagicMime, boolInt(rec.ExtMismatch), boolInt(rec.IsCorrupt), rec.PartialHash, rec.Blake3Hash, phash,
+		rec.ThumbPath, updated,
 	}
 }
 
@@ -162,14 +213,39 @@ func (s *Store) ListFileFingerprints(ctx context.Context, sourceID int64) (map[s
 
 // UpsertFile inserts or updates one file row and returns its id.
 func (s *Store) UpsertFile(ctx context.Context, rec FileRecord) (int64, error) {
+	if s.inlineText {
+		var id int64
+		if err := s.sql.QueryRowContext(ctx, legacyUpsertSQL, legacyUpsertArgs(rec)...).Scan(&id); err != nil {
+			return 0, err
+		}
+		return id, nil
+	}
+	tx, err := s.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var id int64
-	if err := s.sql.QueryRowContext(ctx, upsertSQL, upsertArgs(rec)...).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, upsertSplitSQL, upsertSplitArgs(rec)...).Scan(&id); err != nil {
+		return 0, err
+	}
+	if rec.ExtractedText != "" {
+		if _, err := tx.ExecContext(ctx, upsertTextSQL, id, rec.ExtractedText); err != nil {
+			return 0, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, deleteTextSQL, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
-// UpsertFilesBatch upserts many rows inside a single transaction with one prepared statement.
+// UpsertFilesBatch upserts many rows inside a single transaction with prepared statements.
 func (s *Store) UpsertFilesBatch(ctx context.Context, records []FileRecord) error {
 	if len(records) == 0 {
 		return nil
@@ -180,16 +256,53 @@ func (s *Store) UpsertFilesBatch(ctx context.Context, records []FileRecord) erro
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.PrepareContext(ctx, upsertSQL)
+	if s.inlineText {
+		stmt, err := tx.PrepareContext(ctx, legacyUpsertSQL)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+
+		for _, rec := range records {
+			var id int64
+			if err := stmt.QueryRowContext(ctx, legacyUpsertArgs(rec)...).Scan(&id); err != nil {
+				return fmt.Errorf("upsert %q: %w", rec.RelPath, err)
+			}
+		}
+		return tx.Commit()
+	}
+
+	stmt, err := tx.PrepareContext(ctx, upsertSplitSQL)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
+	upTextStmt, err := tx.PrepareContext(ctx, upsertTextSQL)
+	if err != nil {
+		return err
+	}
+	defer upTextStmt.Close()
+
+	delTextStmt, err := tx.PrepareContext(ctx, deleteTextSQL)
+	if err != nil {
+		return err
+	}
+	defer delTextStmt.Close()
+
 	for _, rec := range records {
 		var id int64
-		if err := stmt.QueryRowContext(ctx, upsertArgs(rec)...).Scan(&id); err != nil {
+		if err := stmt.QueryRowContext(ctx, upsertSplitArgs(rec)...).Scan(&id); err != nil {
 			return fmt.Errorf("upsert %q: %w", rec.RelPath, err)
+		}
+		if rec.ExtractedText != "" {
+			if _, err := upTextStmt.ExecContext(ctx, id, rec.ExtractedText); err != nil {
+				return fmt.Errorf("upsert text %q: %w", rec.RelPath, err)
+			}
+		} else {
+			if _, err := delTextStmt.ExecContext(ctx, id); err != nil {
+				return fmt.Errorf("delete text %q: %w", rec.RelPath, err)
+			}
 		}
 	}
 	return tx.Commit()

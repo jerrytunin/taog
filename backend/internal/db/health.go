@@ -90,7 +90,7 @@ func (s *Store) queryHealthFiles(ctx context.Context, where string, sourceID int
 
 // GetFileByID returns one full file row or ErrFileNotFound.
 func (s *Store) GetFileByID(ctx context.Context, fileID int64) (FileRecord, error) {
-	rows, err := s.ro.QueryContext(ctx, `SELECT `+fileRecordColumns+` FROM files WHERE id = ?`, fileID)
+	rows, err := s.ro.QueryContext(ctx, `SELECT `+s.fullFileColumns("f")+` FROM files f`+s.fullFileTextJoin("f")+` WHERE f.id = ?`, fileID)
 	if err != nil {
 		return FileRecord{}, err
 	}

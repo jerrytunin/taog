@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"log"
 	"net/http"
 	"os/signal"
@@ -15,7 +16,26 @@ import (
 )
 
 func main() {
+	migrateTexts := flag.Bool("migrate-texts", false, "compact legacy inline files.extracted_text into file_texts table and exit")
+	flag.Parse()
+
 	cfg := config.Load()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	if *migrateTexts {
+		res, err := db.MigrateExtractedText(ctx, cfg.DBPath)
+		if err != nil {
+			log.Fatalf("migrate-texts: %v", err)
+		}
+		if res.AlreadySplit {
+			log.Printf("migrate-texts: already using split file_texts schema (bytes=%d, elapsed=%s)", res.BytesAfter, res.Elapsed.Round(time.Millisecond))
+			return
+		}
+		log.Printf("migrate-texts: done files_copied=%d texts_copied=%d bytes_before=%d bytes_after=%d backup_path=%s elapsed=%s",
+			res.FilesCopied, res.TextsCopied, res.BytesBefore, res.BytesAfter, res.BackupPath, res.Elapsed.Round(time.Millisecond))
+		return
+	}
 
 	store, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -30,9 +50,6 @@ func main() {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	go func() {
 		log.Printf("taog backend listening on %s (db=%s)", cfg.Addr, cfg.DBPath)

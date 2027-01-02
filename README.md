@@ -19,7 +19,7 @@ Taog is a self-hosted, open-source platform written in **Go** (with embedded **S
 
 ## Architecture
 
-- **Backend (`./backend`)**: Pure-Go (`CGO_ENABLED=0`) HTTP/SSE/MCP server using `modernc.org/sqlite` (WAL + FTS5, single writer + 16-connection read-only reader pool) and `lukechampine.com/blake3`.
+- **Backend (`./backend`)**: Pure-Go (`CGO_ENABLED=0`) HTTP/SSE/MCP server using `modernc.org/sqlite` (WAL + FTS5, single writer + 16-connection read-only reader pool, extracted text split into `file_texts` with scoped FTS5 triggers) and `lukechampine.com/blake3`. For legacy pre-split catalogs storing `files.extracted_text` inline, run `taog -migrate-texts` offline to compact into `file_texts` via shadow copy and atomic swap.
 - **Frontend (`./frontend`)**: Next.js 15 App Router + React 19 + pure Tailwind CSS v4 6-tab studio UI (`Search`, `Treemap`, `Duplicates`, `Media`, `Integrity`, `Sources`).
 - **Website (`./website`)**: Static landing and documentation site for https://www.taog.dev, deployed via GitHub Pages (`.github/workflows/deploy-website.yml`).
 - **CI (`.github/workflows/ci.yml`)**: Runs `gofmt`, `go vet`, `go test`, and `go build` on `backend/`, plus `typecheck`, `build`, and palette verification on `frontend/` and `website/`.

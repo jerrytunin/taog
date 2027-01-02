@@ -610,3 +610,60 @@ func TestScanSurvivesMountDeviceIDShiftAcrossReboots(t *testing.T) {
 		t.Fatalf("scan 3 after second remount shift: %+v err=%v", p3, err)
 	}
 }
+
+func TestScanSkipsMixedHistoricalMountDeviceIDs(t *testing.T) {
+	f := newWalkFixture(t, 2)
+	f.write("a.txt", []byte("alpha"))
+	f.write("b.txt", []byte("beta"))
+	f.write("c.txt", []byte("gamma"))
+	f.write("d.txt", []byte("delta"))
+
+	inodes := map[string]int64{"a.txt": 101, "b.txt": 102, "c.txt": 103, "d.txt": 104}
+	devs := map[string]int64{"a.txt": 48, "b.txt": 48, "c.txt": 48, "d.txt": 52}
+	var mode atomic.Int32
+	fakeStat := func(p string, _ fs.FileInfo) (int64, int64) {
+		base := filepath.Base(p)
+		ino := inodes[base]
+		if mode.Load() == 0 {
+			return devs[base], ino
+		}
+		return 99, ino
+	}
+
+	x := &walkMockExtractor{}
+	e := NewEngine(f.store, WithExtractor(x), WithStatFileID(fakeStat))
+	if _, err := f.scan(e, ScanOptions{}); err != nil {
+		t.Fatalf("initial mixed-dev scan failed: %v", err)
+	}
+	recA, ok := f.record("a.txt")
+	if !ok {
+		t.Fatal("missing a.txt")
+	}
+	recD, ok := f.record("d.txt")
+	if !ok {
+		t.Fatal("missing d.txt")
+	}
+	if err := f.store.UpdateBLAKE3HashesBatch(t.Context(), map[int64]string{recA.ID: "ha", recD.ID: "hd"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate remount to st_dev=99 with one modified file (b.txt).
+	mode.Store(1)
+	x.calls.Store(0)
+	f.write("b.txt", []byte("beta-modified"))
+	p, err := f.scan(e, ScanOptions{})
+	if err != nil {
+		t.Fatalf("mixed remount scan failed: %v", err)
+	}
+	if p.FilesSkipped != 3 || p.FilesIndexed != 1 || x.calls.Load() != 1 {
+		t.Fatalf("expected 3 skipped (both dev 48 and 52) and 1 indexed, got %+v calls=%d", p, x.calls.Load())
+	}
+	afterA, err := f.store.GetFileByID(t.Context(), recA.ID)
+	if err != nil || afterA.Blake3Hash != "ha" {
+		t.Fatalf("expected hash preserved for dev 48 file, got %+v err=%v", afterA, err)
+	}
+	afterD, err := f.store.GetFileByID(t.Context(), recD.ID)
+	if err != nil || afterD.Blake3Hash != "hd" {
+		t.Fatalf("expected hash preserved for dev 52 file, got %+v err=%v", afterD, err)
+	}
+}

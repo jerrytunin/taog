@@ -143,12 +143,17 @@ func (s *Server) routes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	textStorage := "split"
+	if s.store.HasInlineExtractedText() {
+		textStorage = "legacy_inline"
+	}
 	if err := s.store.Ping(r.Context()); err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"status":        "degraded",
 			"service":       "taog",
 			"version":       serviceVersion,
 			"db":            "error",
+			"text_storage":  textStorage,
 			"auth_required": s.cfg.APIKey != "",
 		})
 		return
@@ -159,6 +164,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"service":       "taog",
 		"version":       serviceVersion,
 		"db":            strings.ToLower(mode),
+		"text_storage":  textStorage,
 		"auth_required": s.cfg.APIKey != "",
 	})
 }

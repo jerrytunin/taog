@@ -18,11 +18,30 @@ type DirMerkleRecord struct {
 	UpdatedAt  string `json:"updated_at"`
 }
 
-const fileRecordColumns = `id, source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
-	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, extracted_text, updated_at`
-
 const dedupFileColumns = `id, source_id, rel_path, filename, ext, size_bytes, mtime_ns, device_id, inode,
 	magic_mime, ext_mismatch, is_corrupt, partial_hash, blake3_hash, phash, thumb_path, '' AS extracted_text, updated_at`
+
+func (s *Store) fullFileColumns(alias string) string {
+	prefix := ""
+	if alias != "" {
+		prefix = alias + "."
+	}
+	textCol := "COALESCE(txt.extracted_text, '') AS extracted_text"
+	if s.inlineText {
+		textCol = prefix + "extracted_text"
+	}
+	return prefix + "id, " + prefix + "source_id, " + prefix + "rel_path, " + prefix + "filename, " + prefix + "ext, " +
+		prefix + "size_bytes, " + prefix + "mtime_ns, " + prefix + "device_id, " + prefix + "inode, " +
+		prefix + "magic_mime, " + prefix + "ext_mismatch, " + prefix + "is_corrupt, " + prefix + "partial_hash, " +
+		prefix + "blake3_hash, " + prefix + "phash, " + prefix + "thumb_path, " + textCol + ", " + prefix + "updated_at"
+}
+
+func (s *Store) fullFileTextJoin(alias string) string {
+	if s.inlineText {
+		return ""
+	}
+	return " LEFT JOIN file_texts txt ON txt.file_id = " + alias + ".id"
+}
 
 func scanDedupFileRows(rows *sql.Rows) ([]FileRecord, error) {
 	out := make([]FileRecord, 0)

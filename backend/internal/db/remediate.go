@@ -282,7 +282,7 @@ func (s *Store) ListFilesByTag(ctx context.Context, tagName string) ([]FileRecor
 		return []FileRecord{}, nil
 	}
 	rows, err := s.ro.QueryContext(ctx, `
-		SELECT DISTINCT `+qualifiedFileColumns("f")+` FROM files f
+		SELECT DISTINCT `+s.fullFileColumns("f")+` FROM files f`+s.fullFileTextJoin("f")+`
 		JOIN file_tags ft ON ft.file_id = f.id
 		JOIN tags t ON t.id = ft.tag_id
 		WHERE t.name = ? COLLATE NOCASE
@@ -294,14 +294,6 @@ func (s *Store) ListFilesByTag(ctx context.Context, tagName string) ([]FileRecor
 	return scanDedupFileRows(rows)
 }
 
-func qualifiedFileColumns(alias string) string {
-	cols := strings.Split(fileRecordColumns, ",")
-	for i, c := range cols {
-		cols[i] = alias + "." + strings.TrimSpace(c)
-	}
-	return strings.Join(cols, ", ")
-}
-
 // ---------------------------------------------------------------------------
 // Remediation bookkeeping
 // ---------------------------------------------------------------------------
@@ -309,7 +301,7 @@ func qualifiedFileColumns(alias string) string {
 // GetFileByRelPath returns the file indexed at (sourceID, POSIX relPath) or ErrFileNotFound.
 func (s *Store) GetFileByRelPath(ctx context.Context, sourceID int64, relPath string) (FileRecord, error) {
 	rows, err := s.ro.QueryContext(ctx,
-		`SELECT `+fileRecordColumns+` FROM files WHERE source_id = ? AND rel_path = ?`, sourceID, relPath)
+		`SELECT `+s.fullFileColumns("f")+` FROM files f`+s.fullFileTextJoin("f")+` WHERE f.source_id = ? AND f.rel_path = ?`, sourceID, relPath)
 	if err != nil {
 		return FileRecord{}, err
 	}

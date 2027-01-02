@@ -21,8 +21,14 @@ var ErrDuplicateSource = errors.New("source name already exists")
 
 // Store wraps the SQLite WAL + FTS5 database handles (single writer + pooled read-only readers).
 type Store struct {
-	sql *sql.DB
-	ro  *sql.DB
+	sql        *sql.DB
+	ro         *sql.DB
+	inlineText bool
+}
+
+// HasInlineExtractedText reports whether the opened DB still uses the legacy inline files.extracted_text column.
+func (s *Store) HasInlineExtractedText() bool {
+	return s != nil && s.inlineText
 }
 
 // Source represents a configured storage root (NAS share or mounted host path).
@@ -96,11 +102,12 @@ func Open(path string) (*Store, error) {
 			_ = conn.Close()
 			return nil, err
 		}
-		if _, err := conn.Exec(schemaSQL); err != nil {
+		inlineText, err := initSchema(conn)
+		if err != nil {
 			_ = conn.Close()
-			return nil, fmt.Errorf("apply schema: %w", err)
+			return nil, err
 		}
-		return &Store{sql: conn, ro: conn}, nil
+		return &Store{sql: conn, ro: conn, inlineText: inlineText}, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -118,9 +125,10 @@ func Open(path string) (*Store, error) {
 		_ = conn.Close()
 		return nil, err
 	}
-	if _, err := conn.Exec(schemaSQL); err != nil {
+	inlineText, err := initSchema(conn)
+	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("apply schema: %w", err)
+		return nil, err
 	}
 
 	ro, err := sql.Open("sqlite", sqliteDSN(path, true))
@@ -136,7 +144,129 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite reader: %w", err)
 	}
 
-	return &Store{sql: conn, ro: ro}, nil
+	return &Store{sql: conn, ro: ro, inlineText: inlineText}, nil
+}
+
+const legacyEnsureIndexesSQL = `
+CREATE TABLE IF NOT EXISTS sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    host TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    io_concurrency INTEGER NOT NULL DEFAULT 2,
+    cron_schedule TEXT NOT NULL DEFAULT '',
+    last_scan_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_files_size ON files(size_bytes);
+CREATE INDEX IF NOT EXISTS idx_files_blake3 ON files(blake3_hash);
+CREATE INDEX IF NOT EXISTS idx_files_dev_inode ON files(device_id, inode);
+CREATE INDEX IF NOT EXISTS idx_files_source_mtime ON files(source_id, mtime_ns);
+CREATE INDEX IF NOT EXISTS idx_files_source_meta
+    ON files(source_id, rel_path, size_bytes, mtime_ns, device_id, inode);
+CREATE INDEX IF NOT EXISTS idx_files_health_issues
+    ON files(source_id, rel_path)
+    WHERE is_corrupt = 1 OR ext_mismatch = 1;
+CREATE INDEX IF NOT EXISTS idx_files_phash_ready
+    ON files(id, source_id)
+    WHERE is_corrupt = 0 AND phash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_files_audio
+    ON files(id, source_id)
+    WHERE is_corrupt = 0 AND magic_mime LIKE 'audio/%';
+CREATE INDEX IF NOT EXISTS idx_files_blake3_present
+    ON files(source_id, rel_path)
+    WHERE is_corrupt = 0 AND blake3_hash != '';
+CREATE INDEX IF NOT EXISTS idx_files_dedup_size
+    ON files(size_bytes, source_id)
+    WHERE is_corrupt = 0 AND size_bytes > 0;
+CREATE TABLE IF NOT EXISTS dir_merkle (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    dir_path TEXT NOT NULL,
+    merkle_hash TEXT NOT NULL,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE(source_id, dir_path)
+);
+CREATE INDEX IF NOT EXISTS idx_dir_merkle_hash ON dir_merkle(merkle_hash);
+CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    dir_path TEXT NOT NULL,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    captured_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_snapshots_source_dir_time ON snapshots(source_id, dir_path, captured_at);
+CREATE TABLE IF NOT EXISTS tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#f59e0b'
+);
+CREATE TABLE IF NOT EXISTS file_tags (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY(file_id, tag_id)
+);
+CREATE TABLE IF NOT EXISTS protected_paths (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path_prefix TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS bitrot_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    expected_blake3 TEXT NOT NULL,
+    actual_blake3 TEXT NOT NULL,
+    detected_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    healed_at TEXT,
+    healed_from_file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'detected'
+);
+`
+
+func hasTableColumn(conn *sql.DB, table, column string) (tableExists bool, colExists bool, err error) {
+	rows, err := conn.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, false, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		tableExists = true
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, false, err
+		}
+		if strings.EqualFold(name, column) {
+			colExists = true
+		}
+	}
+	return tableExists, colExists, rows.Err()
+}
+
+func initSchema(conn *sql.DB) (bool, error) {
+	tableExists, colExists, err := hasTableColumn(conn, "files", "extracted_text")
+	if err != nil {
+		return false, fmt.Errorf("inspect files table: %w", err)
+	}
+	if tableExists && colExists {
+		// Never run schemaSQL on an unmigrated DB or split triggers would mix with legacy triggers.
+		if _, err := conn.Exec(legacyEnsureIndexesSQL); err != nil {
+			return false, fmt.Errorf("ensure legacy indexes: %w", err)
+		}
+		return true, nil
+	}
+	if _, err := conn.Exec(schemaSQL); err != nil {
+		return false, fmt.Errorf("apply schema: %w", err)
+	}
+	return false, nil
 }
 
 func configurePragmas(conn *sql.DB) error {
