@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -93,7 +94,7 @@ func (s *Server) engineRoutes() {
 		}
 		return object{"issues": rows}, fmt.Sprintf("%d issues found", len(rows)), nil
 	}))
-	for _, pattern := range []string{"GET /files/{id}", "GET /search", "GET /dedup/exact", "GET /dedup/folders", "GET /media/similar", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "GET /integrity/issues", "GET /analytics/treemap", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
+	for _, pattern := range []string{"GET /files/{id}", "GET /search", "GET /dedup/exact", "GET /dedup/folders", "GET /media/similar", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "GET /integrity/issues", "GET /analytics/treemap", "GET /analytics/size-distribution", "GET /analytics/file-types", "GET /analytics/dir-files", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
 		method, path, _ := strings.Cut(pattern, " ")
 		s.mux.HandleFunc(method+" /api/v1"+path, func(w http.ResponseWriter, r *http.Request) { v, err := s.operation(r, path); respond(w, v, err) })
 	}
@@ -109,6 +110,41 @@ func parseOptionalSourceID(r *http.Request) (int64, error) {
 		return 0, badInput("invalid source_id")
 	}
 	return n, nil
+}
+
+func parseOptionalPagination(q url.Values) (limit, offset int, err error) {
+	if q.Has("limit") && strings.TrimSpace(q.Get("limit")) != "" {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 {
+			return 0, 0, badInput("invalid limit")
+		}
+		limit = n
+	}
+	if q.Has("offset") && strings.TrimSpace(q.Get("offset")) != "" {
+		n, err := strconv.Atoi(q.Get("offset"))
+		if err != nil || n < 0 {
+			return 0, 0, badInput("invalid offset")
+		}
+		offset = n
+	}
+	return limit, offset, nil
+}
+
+func slicePage[T any](items []T, limit, offset int) []T {
+	if limit <= 0 && offset <= 0 {
+		if items == nil {
+			return []T{}
+		}
+		return items
+	}
+	if offset >= len(items) {
+		return []T{}
+	}
+	end := len(items)
+	if limit > 0 && offset+limit < end {
+		end = offset + limit
+	}
+	return items[offset:end]
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
@@ -346,8 +382,30 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		rows, err := s.store.SearchFilesWithOptions(ctx, opts)
 		return object{"files": rows}, err
 	case "/dedup/exact":
+		limit, offset, err := parseOptionalPagination(q)
+		if err != nil {
+			return nil, err
+		}
 		groups, details, err := s.exact.ListExactGroups(ctx, source)
-		return object{"groups": groups, "details": details}, err
+		if err != nil {
+			return nil, err
+		}
+		var totalWasted int64
+		var hardlinkOnly int
+		for _, g := range details {
+			if g.AlreadyHardlinked {
+				hardlinkOnly++
+			} else {
+				totalWasted += g.WastedBytes
+			}
+		}
+		return object{
+			"groups":               slicePage(groups, limit, offset),
+			"details":              slicePage(details, limit, offset),
+			"total":                len(groups),
+			"total_wasted_bytes":   totalWasted,
+			"hardlink_only_groups": hardlinkOnly,
+		}, nil
 	case "/dedup/folders":
 		overlap := 0.95
 		if q.Has("min_overlap") {
@@ -364,6 +422,10 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		subset, err := s.folders.FindSubsetFolderClones(ctx, overlap)
 		return object{"exact_clones": exact, "subset_clones": subset}, err
 	case "/media/similar":
+		limit, offset, err := parseOptionalPagination(q)
+		if err != nil {
+			return nil, err
+		}
 		kind := q.Get("type")
 		if kind == "" {
 			kind = "image"
@@ -383,15 +445,16 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		pageGroups := slicePage(groups, limit, offset)
 		ids := make(map[int64]struct{})
-		for _, group := range groups {
+		for _, group := range pageGroups {
 			ids[group.AnchorFileID] = struct{}{}
 			for _, id := range group.FileIDs {
 				ids[id] = struct{}{}
 			}
 		}
 		files, err := s.referencedFiles(ctx, ids)
-		return object{"clusters": groups, "files": files}, err
+		return object{"clusters": pageGroups, "files": files, "total": len(groups)}, err
 	case "/integrity/bitrot":
 		rows, err := s.scrubber.ListEvents(ctx, q.Get("status"))
 		if err != nil {
@@ -417,8 +480,62 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		}
 		return v, err
 	case "/integrity/issues":
-		rows, err := s.inspector.ListIssues(ctx, source)
-		return object{"issues": rows}, err
+		limit, offset, err := parseOptionalPagination(q)
+		if err != nil {
+			return nil, err
+		}
+		kind := strings.ToLower(strings.TrimSpace(q.Get("kind")))
+		if kind != "" && kind != "all" && kind != "corrupt" && kind != "mismatch" {
+			return nil, badInput("invalid kind")
+		}
+		rows, total, err := s.inspector.ListIssuesPage(ctx, source, kind, limit, offset)
+		return object{"issues": rows, "total": total, "limit": limit, "offset": offset}, err
+	case "/analytics/size-distribution":
+		var minSize, maxSize *int64
+		if q.Has("min_size") && strings.TrimSpace(q.Get("min_size")) != "" {
+			n, err := strconv.ParseInt(q.Get("min_size"), 10, 64)
+			if err != nil || n < 0 {
+				return nil, badInput("invalid min_size")
+			}
+			minSize = &n
+		}
+		if q.Has("max_size") && strings.TrimSpace(q.Get("max_size")) != "" {
+			n, err := strconv.ParseInt(q.Get("max_size"), 10, 64)
+			if err != nil || n < 0 {
+				return nil, badInput("invalid max_size")
+			}
+			maxSize = &n
+		}
+		topLimit := 15
+		if q.Has("top_limit") && strings.TrimSpace(q.Get("top_limit")) != "" {
+			n, err := strconv.Atoi(q.Get("top_limit"))
+			if err != nil || n < 1 {
+				return nil, badInput("invalid top_limit")
+			}
+			topLimit = n
+		}
+		return s.dist.ComputeSizeDistribution(ctx, source, minSize, maxSize, topLimit)
+	case "/analytics/file-types":
+		limit := 20
+		if q.Has("limit") && strings.TrimSpace(q.Get("limit")) != "" {
+			n, err := strconv.Atoi(q.Get("limit"))
+			if err != nil || n < 1 {
+				return nil, badInput("invalid limit")
+			}
+			limit = n
+		}
+		return s.dist.ComputeFileTypes(ctx, source, limit)
+	case "/analytics/dir-files":
+		limit := 50
+		if q.Has("limit") && strings.TrimSpace(q.Get("limit")) != "" {
+			n, err := strconv.Atoi(q.Get("limit"))
+			if err != nil || n < 1 {
+				return nil, badInput("invalid limit")
+			}
+			limit = n
+		}
+		rows, total, err := s.treemap.ListDirectFiles(ctx, source, q.Get("dir_path"), limit)
+		return object{"files": rows, "total": total}, err
 	case "/analytics/treemap":
 		opts := analytics.TreemapOptions{SourceID: source, RootPath: q.Get("root_path")}
 		if q.Has("max_depth") {
@@ -447,16 +564,12 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 }
 
 func (s *Server) referencedFiles(ctx context.Context, ids map[int64]struct{}) (map[int64]db.FileRecord, error) {
-	files := make(map[int64]db.FileRecord, len(ids))
-	for id := range ids {
-		file, err := s.store.GetFileByID(ctx, id)
-		if errors.Is(err, db.ErrFileNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		files[id] = file
+	if len(ids) == 0 {
+		return map[int64]db.FileRecord{}, nil
 	}
-	return files, nil
+	list := make([]int64, 0, len(ids))
+	for id := range ids {
+		list = append(list, id)
+	}
+	return s.store.GetFilesByIDs(ctx, list)
 }

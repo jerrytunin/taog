@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { fetchFile, formatBytes, formatDate, thumbUrl, type FileRecord } from "@/lib/api";
+import { fetchFile, formatBytes, formatDate, type FileRecord } from "@/lib/api";
+import { FilmstripThumb } from "@/components/FilmstripThumb";
 import { FileTagManager } from "./FileTagManager";
 
 interface FileDetailDrawerProps {
@@ -16,7 +17,6 @@ export function FileDetailDrawer({ fileId, sourceName, onClose, onQuarantine }: 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState<"" | "path" | "text" | "hash">("");
-  const [thumbFailed, setThumbFailed] = useState(false);
 
   useEffect(() => {
     if (fileId === null) return;
@@ -24,7 +24,6 @@ export function FileDetailDrawer({ fileId, sourceName, onClose, onQuarantine }: 
     setLoading(true);
     setError("");
     setFile(null);
-    setThumbFailed(false);
     setCopied("");
     fetchFile(fileId)
       .then((data) => { if (active) setFile(data); })
@@ -54,7 +53,6 @@ export function FileDetailDrawer({ fileId, sourceName, onClose, onQuarantine }: 
     }
   }
 
-  const preview = file ? thumbUrl(file.thumb_path) : null;
   const resolvedSource = file ? (sourceName ? sourceName(file.source_id) : `source ${file.source_id}`) : "";
 
   return (
@@ -100,17 +98,7 @@ export function FileDetailDrawer({ fileId, sourceName, onClose, onQuarantine }: 
                 </p>
               </div>
 
-              {preview && !thumbFailed && (
-                <div className="overflow-hidden rounded border border-[#242927] bg-[#0b0d0c] p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element -- served by Go API */}
-                  <img
-                    src={preview}
-                    alt={file.filename}
-                    onError={() => setThumbFailed(true)}
-                    className="mx-auto max-h-60 w-auto object-contain"
-                  />
-                </div>
-              )}
+              <FilmstripThumb file={file} variant="drawer" />
 
               <dl className="grid grid-cols-2 gap-3 rounded border border-[#242927] bg-[#0b0d0c]/60 p-3.5 font-mono text-xs">
                 <div>

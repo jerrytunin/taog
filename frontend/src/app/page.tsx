@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RemediationModal } from "@/components/RemediationModal";
+import { SizeParetoChart } from "@/components/analytics/SizeParetoChart";
 import { FileDetailDrawer } from "@/components/search/FileDetailDrawer";
 import { GrowthPreview } from "@/components/search/GrowthPreview";
 import { LiveEventFeed } from "@/components/search/LiveEventFeed";
@@ -15,6 +16,7 @@ import {
   type ActionMode,
   type FileRecord,
   type SearchOptions,
+  type SizeBucket,
   type SourceItem,
   type StatsResponse,
 } from "@/lib/api";
@@ -55,7 +57,7 @@ const SUBSYSTEMS = [
   { id: "S6", name: "Perceptual Media Matcher", spec: "64-bit dHash/pHash + ffmpeg video keyframes", state: "pHash Live" },
   { id: "S7", name: "Bit-Rot Self-Healer", spec: "Silent checksum drift detection + duplicate heal", state: "Scrub + Heal Live" },
   { id: "S8", name: "Magic-Byte Inspector", spec: "512B header MIME sniffing + 1-click fix extension", state: "Inspector Live" },
-  { id: "S9", name: "Storage Delta & Tiers", spec: "Treemaps, 24h/7d/30d diffs, Hot/Warm/Cold/Frozen", state: "Analytics Live" },
+  { id: "S9", name: "Storage Delta & Tiers", spec: "Treemaps, Pareto, file types, 24h/7d/30d diffs, tiers", state: "Analytics Live" },
   { id: "S10", name: "Async Jobs, Guard & MCP", spec: "Cancelable jobs, Protected paths, Quarantine, MCP", state: "Guarded REST + MCP" },
 ];
 
@@ -68,6 +70,12 @@ interface SearchState {
   opts: SearchOptions;
 }
 
+interface BracketBounds {
+  label: string;
+  minSize: number;
+  maxSize?: number;
+}
+
 export default function CommandCenterPage() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState<number>(50);
@@ -76,6 +84,7 @@ export default function CommandCenterPage() {
   const [mime, setMime] = useState("");
   const [ext, setExt] = useState("");
   const [minSize, setMinSize] = useState("");
+  const [bracket, setBracket] = useState<BracketBounds | null>(null);
   const [searching, setSearching] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [result, setResult] = useState<SearchState | null>(null);
@@ -115,12 +124,13 @@ export default function CommandCenterPage() {
     sourceId,
     mime: mime || undefined,
     ext: ext.trim() || undefined,
-    minSize: minSize ? Number(minSize) : undefined,
+    minSize: bracket ? bracket.minSize : (minSize ? Number(minSize) : undefined),
+    maxSize: bracket ? bracket.maxSize : undefined,
     limit: searchLimit,
     offset,
-  }), [scope, sourceId, mime, ext, minSize]);
+  }), [scope, sourceId, mime, ext, minSize, bracket]);
 
-  const hasFilters = !!(sourceId || mime || ext.trim() || minSize);
+  const hasFilters = !!(sourceId || mime || ext.trim() || minSize || bracket);
 
   const runSearch = useCallback(async (raw: string, searchLimit: number, overrideOpts?: SearchOptions) => {
     const trimmed = raw.trim();
@@ -185,6 +195,28 @@ export default function CommandCenterPage() {
     void runSearch(sample, limit);
   }
 
+  function applyBracket(bucket: SizeBucket) {
+    const next: BracketBounds = {
+      label: bucket.label,
+      minSize: bucket.min_bytes,
+      maxSize: bucket.max_bytes ?? undefined,
+    };
+    setMinSize("");
+    setBracket(next);
+    const opts: SearchOptions = {
+      scope,
+      sourceId,
+      mime: mime || undefined,
+      ext: ext.trim() || undefined,
+      minSize: next.minSize,
+      maxSize: next.maxSize,
+      limit,
+      offset: 0,
+    };
+    void runSearch(query, limit, opts);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function clearSearch() {
     searchSeq.current++;
     setQuery("");
@@ -193,6 +225,7 @@ export default function CommandCenterPage() {
     setMime("");
     setExt("");
     setMinSize("");
+    setBracket(null);
     setResult(null);
     setSearchError("");
     setHint("");
@@ -262,9 +295,26 @@ export default function CommandCenterPage() {
             </select>
             <input aria-label="Filter by extension" value={ext} onChange={(e) => setExt(e.target.value)}
               placeholder="ext (e.g. 7z)" className="w-28 rounded border border-[#242927] bg-[#0b0d0c] px-2.5 py-1.5 font-mono text-xs text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none" />
-            <select aria-label="Minimum file size" value={minSize} onChange={(e) => setMinSize(e.target.value)} className={filterSelect}>
+            <select
+              aria-label="Minimum file size"
+              value={minSize}
+              onChange={(e) => {
+                setMinSize(e.target.value);
+                setBracket(null);
+              }}
+              className={filterSelect}
+            >
               {SIZE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
+            {bracket && (
+              <button
+                type="button"
+                onClick={() => setBracket(null)}
+                className="cursor-pointer rounded border border-[#f59e0b]/60 bg-[#f59e0b]/10 px-2.5 py-1 font-mono text-[11px] text-[#f59e0b] hover:bg-[#f59e0b]/20"
+              >
+                Size: {bracket.label} ×
+              </button>
+            )}
           </div>
         </form>
 
@@ -358,6 +408,13 @@ export default function CommandCenterPage() {
           Backend stats unavailable ({statsError}). Start the Go API server on port 8115.
         </div>
       )}
+
+      <SizeParetoChart
+        sourceId={sourceId}
+        reloadKey={growthKey}
+        compact
+        onSelectBracket={applyBracket}
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <GrowthPreview refreshKey={growthKey} />

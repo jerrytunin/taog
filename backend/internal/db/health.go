@@ -331,8 +331,133 @@ func (s *Store) UpdateFileInspectionsBatch(ctx context.Context, updates []FileIn
 	return tx.Commit()
 }
 
+// GetFilesByIDs fetches metadata (with extracted_text blanked) for many file IDs in 500-row batches.
+func (s *Store) GetFilesByIDs(ctx context.Context, ids []int64) (map[int64]FileRecord, error) {
+	out := make(map[int64]FileRecord, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	unique := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	const batchSize = 500
+	for start := 0; start < len(unique); start += batchSize {
+		end := start + batchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		rows, err := s.ro.QueryContext(ctx, `SELECT `+healthFileColumns+` FROM files WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		recs, err := scanDedupFileRows(rows)
+		_ = rows.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range recs {
+			out[rec.ID] = rec
+		}
+	}
+	return out, nil
+}
+
 // ListHealthIssues returns files flagged corrupt or with a magic-byte/extension mismatch.
 // sourceID > 0 restricts the result to one source.
 func (s *Store) ListHealthIssues(ctx context.Context, sourceID int64) ([]FileRecord, error) {
 	return s.queryHealthFiles(ctx, `(is_corrupt = 1 OR ext_mismatch = 1)`, sourceID, `source_id ASC, rel_path ASC`)
+}
+
+// ListHealthIssuesPage returns corrupt/mismatch files with optional kind filtering and pagination.
+// Keeping (is_corrupt = 1 OR ext_mismatch = 1) in WHERE ensures SQLite uses partial index idx_files_health_issues.
+func (s *Store) ListHealthIssuesPage(ctx context.Context, sourceID int64, kind string, limit, offset int) ([]FileRecord, int64, error) {
+	if offset < 0 {
+		offset = 0
+	}
+	where := `(is_corrupt = 1 OR ext_mismatch = 1)`
+	var args []any
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "", "all":
+	case "corrupt":
+		where += ` AND is_corrupt = 1`
+	case "mismatch":
+		where += ` AND ext_mismatch = 1`
+	default:
+		return nil, 0, fmt.Errorf("invalid issue kind %q", kind)
+	}
+	if sourceID > 0 {
+		where += ` AND source_id = ?`
+		args = append(args, sourceID)
+	}
+
+	if limit <= 0 && offset <= 0 {
+		rows, err := s.ro.QueryContext(ctx, `SELECT `+healthFileColumns+` FROM files WHERE `+where+` ORDER BY source_id ASC, rel_path ASC`, args...)
+		if err != nil {
+			return nil, 0, err
+		}
+		defer rows.Close()
+		recs, err := scanDedupFileRows(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		return recs, int64(len(recs)), nil
+	}
+
+	var total int64
+	if err := s.ro.QueryRowContext(ctx, `SELECT COUNT(*) FROM files WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 || int64(offset) >= total {
+		return []FileRecord{}, total, nil
+	}
+
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	if limit <= 0 {
+		pageArgs[len(pageArgs)-2] = -1
+	}
+	rows, err := s.ro.QueryContext(ctx, `SELECT id FROM files WHERE `+where+` ORDER BY source_id ASC, rel_path ASC LIMIT ? OFFSET ?`, pageArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, 0, err
+	}
+	_ = rows.Close()
+
+	byID, err := s.GetFilesByIDs(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]FileRecord, 0, len(ids))
+	for _, id := range ids {
+		if rec, ok := byID[id]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, total, nil
 }

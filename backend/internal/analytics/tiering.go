@@ -39,21 +39,26 @@ func tierIndex(mtimeNS int64, now time.Time) int {
 }
 func ClassifyTier(mtimeNS int64, now time.Time) string { return tierNames[tierIndex(mtimeNS, now)] }
 func (e *TieringEngine) ComputeTiers(ctx context.Context, sourceID int64) (TierReport, error) {
-	files, err := e.store.ListFilesForAnalytics(ctx, sourceID)
+	const day = 24 * time.Hour
+	now := e.Now()
+	hotCut := now.Add(-30 * day).UnixNano()
+	warmCut := now.Add(-180 * day).UnixNano()
+	coldCut := now.Add(-730 * day).UnixNano()
+	totalFiles, totalBytes, counts, bytes, err := e.store.ComputeTierAggregates(ctx, sourceID, hotCut, warmCut, coldCut)
 	if err != nil {
 		return TierReport{}, err
 	}
-	report := TierReport{}
-	for _, name := range tierNames {
-		report.Buckets = append(report.Buckets, TierBucket{Tier: name})
+	report := TierReport{
+		Buckets:    make([]TierBucket, len(tierNames)),
+		TotalBytes: totalBytes,
+		TotalFiles: totalFiles,
 	}
-	now := e.Now()
-	for _, f := range files {
-		b := &report.Buckets[tierIndex(f.MtimeNS, now)]
-		b.TotalBytes += f.SizeBytes
-		b.FileCount++
-		report.TotalFiles++
-		report.TotalBytes += f.SizeBytes
+	for i, name := range tierNames {
+		report.Buckets[i] = TierBucket{
+			Tier:       name,
+			FileCount:  counts[i],
+			TotalBytes: bytes[i],
+		}
 	}
 	return report, nil
 }

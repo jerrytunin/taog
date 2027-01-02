@@ -36,6 +36,7 @@ type Server struct {
 	treemap    *analytics.TreemapEngine
 	growth     *analytics.GrowthEngine
 	tiers      *analytics.TieringEngine
+	dist       *analytics.DistributionEngine
 	cfg        config.Config
 	store      *db.Store
 	mux        *http.ServeMux
@@ -62,7 +63,7 @@ func NewServer(cfg config.Config, store *db.Store) *Server {
 		media:    dedup.NewPerceptualEngine(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
 		scrubber: scrubber, inspector: health.NewInspector(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
 		remediator: remediate.NewEngine(store, scrubber, cfg.QuarantineDir),
-		treemap:    analytics.NewTreemapEngine(store), growth: analytics.NewGrowthEngine(store), tiers: analytics.NewTieringEngine(store),
+		treemap:    analytics.NewTreemapEngine(store), growth: analytics.NewGrowthEngine(store), tiers: analytics.NewTieringEngine(store), dist: analytics.NewDistributionEngine(store),
 		store: store,
 		mux:   http.NewServeMux(),
 	}

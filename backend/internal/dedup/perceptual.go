@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	_ "image/gif"
@@ -792,8 +793,13 @@ func (e *PerceptualEngine) FindSimilarMedia(ctx context.Context, mediaType strin
 	return ClusterByPHash(mediaType, items, maxDistance), nil
 }
 
+const (
+	maxAudioProbeFiles   = 500
+	audioProbeTimeBudget = 12 * time.Second
+)
+
 func (e *PerceptualEngine) findSimilarAudio(ctx context.Context, sourceID int64) ([]PerceptualCluster, error) {
-	files, err := e.store.ListAudioFiles(ctx, sourceID)
+	files, err := e.store.ListAudioFilesLimited(ctx, sourceID, maxAudioProbeFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -805,10 +811,14 @@ func (e *PerceptualEngine) findSimilarAudio(ctx context.Context, sourceID int64)
 		return nil, err
 	}
 
+	probeCtx, cancel := context.WithTimeout(ctx, audioProbeTimeBudget)
+	defer cancel()
+
 	sigs := make([]AudioSignature, len(files))
 	have := make([]bool, len(files))
 	sem := make(chan struct{}, e.concurrency)
 	var wg sync.WaitGroup
+probeLoop:
 	for i, f := range files {
 		root, has := roots[f.SourceID]
 		if !has {
@@ -818,15 +828,23 @@ func (e *PerceptualEngine) findSimilarAudio(ctx context.Context, sourceID int64)
 		if !ok {
 			continue
 		}
-		if ctx.Err() != nil {
-			break
+		if probeCtx.Err() != nil {
+			break probeLoop
 		}
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-probeCtx.Done():
+			break probeLoop
+		}
+		if probeCtx.Err() != nil {
+			<-sem
+			break probeLoop
+		}
 		wg.Add(1)
 		go func(i int, id int64, path string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if sig, ok, perr := ProbeAudioSignature(ctx, e.runner, id, path); perr == nil && ok {
+			if sig, ok, perr := ProbeAudioSignature(probeCtx, e.runner, id, path); perr == nil && ok {
 				sigs[i], have[i] = sig, true
 			}
 		}(i, f.ID, path)

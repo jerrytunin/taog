@@ -671,9 +671,15 @@ func (in *Inspector) InspectSource(ctx context.Context, sourceID int64) ([]Healt
 
 // ListIssues returns the persisted corrupt / extension-mismatch files of sourceID (all when 0).
 func (in *Inspector) ListIssues(ctx context.Context, sourceID int64) ([]HealthIssue, error) {
-	recs, err := in.store.ListHealthIssues(ctx, sourceID)
+	issues, _, err := in.ListIssuesPage(ctx, sourceID, "", 0, 0)
+	return issues, err
+}
+
+// ListIssuesPage returns corrupt / extension-mismatch files with optional kind filtering and pagination.
+func (in *Inspector) ListIssuesPage(ctx context.Context, sourceID int64, kind string, limit, offset int) ([]HealthIssue, int64, error) {
+	recs, total, err := in.store.ListHealthIssuesPage(ctx, sourceID, kind, limit, offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	out := make([]HealthIssue, 0, len(recs))
 	for _, r := range recs {
@@ -685,5 +691,5 @@ func (in *Inspector) ListIssues(ctx context.Context, sourceID int64) ([]HealthIs
 			DetectedMIME: r.MagicMime,
 		})
 	}
-	return out, nil
+	return out, total, nil
 }

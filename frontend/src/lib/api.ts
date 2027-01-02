@@ -75,7 +75,52 @@ export interface TreemapNode {
   path: string;
   total_bytes: number;
   file_count: number;
+  hot_bytes?: number;
+  warm_bytes?: number;
+  cold_bytes?: number;
+  frozen_bytes?: number;
+  dominant_tier?: string;
   children?: TreemapNode[];
+}
+
+export interface SizeBucket {
+  label: string;
+  min_bytes: number;
+  max_bytes: number | null;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface SizeDistributionReport {
+  buckets: SizeBucket[];
+  total_bytes: number;
+  total_files: number;
+  largest_files: FileRecord[];
+}
+
+export interface CategoryBucket {
+  category: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface ExtensionBucket {
+  ext: string;
+  category: string;
+  file_count: number;
+  total_bytes: number;
+}
+
+export interface FileTypeReport {
+  categories: CategoryBucket[];
+  extensions: ExtensionBucket[];
+  total_bytes: number;
+  total_files: number;
+}
+
+export interface DirectoryFilesResponse {
+  files: FileRecord[];
+  total: number;
 }
 
 export interface GrowthDelta {
@@ -244,6 +289,9 @@ export type RemediationItemStatus = "succeeded" | "planned" | "skipped" | "faile
 export interface ExactDedupResponse {
   groups: DuplicateGroup[];
   details: ExactGroup[];
+  total?: number;
+  total_wasted_bytes?: number;
+  hardlink_only_groups?: number;
 }
 
 export interface FolderDedupResponse {
@@ -254,6 +302,7 @@ export interface FolderDedupResponse {
 export interface MediaSimilarResponse {
   clusters: PerceptualCluster[];
   files: Record<number, FileRecord>;
+  total?: number;
 }
 
 export interface MediaIndexResult {
@@ -416,6 +465,49 @@ export function fetchTreemap(opts: { sourceId?: number; rootPath?: string; maxDe
   });
 }
 
+export async function fetchSizeDistribution(opts: {
+  sourceId?: number;
+  minSize?: number;
+  maxSize?: number;
+  topLimit?: number;
+} = {}): Promise<SizeDistributionReport> {
+  const report = await request<SizeDistributionReport>("/analytics/size-distribution", {
+    query: {
+      source_id: opts.sourceId,
+      min_size: opts.minSize,
+      max_size: opts.maxSize,
+      top_limit: opts.topLimit,
+    },
+  });
+  return {
+    ...report,
+    buckets: report.buckets ?? [],
+    largest_files: report.largest_files ?? [],
+  };
+}
+
+export async function fetchFileTypes(sourceId?: number, limit = 20): Promise<FileTypeReport> {
+  const report = await request<FileTypeReport>("/analytics/file-types", {
+    query: { source_id: sourceId, limit },
+  });
+  return {
+    ...report,
+    categories: report.categories ?? [],
+    extensions: report.extensions ?? [],
+  };
+}
+
+export async function fetchDirectoryFiles(opts: {
+  sourceId?: number;
+  dirPath: string;
+  limit?: number;
+}): Promise<DirectoryFilesResponse> {
+  const result = await request<DirectoryFilesResponse>("/analytics/dir-files", {
+    query: { source_id: opts.sourceId, dir_path: opts.dirPath, limit: opts.limit },
+  });
+  return { files: result.files ?? [], total: result.total ?? 0 };
+}
+
 export function captureSnapshots(sourceId?: number) {
   return request<{ snapshots: number }>("/analytics/snapshots", {
     method: "POST", query: { source_id: sourceId },
@@ -441,9 +533,17 @@ export async function runExactDedup(sourceId?: number): Promise<ExactReport> {
   return { ...report, groups: report.groups ?? [] };
 }
 
-export async function fetchExactDedup(sourceId?: number): Promise<ExactDedupResponse> {
-  const result = await request<ExactDedupResponse>("/dedup/exact", { query: { source_id: sourceId } });
-  return { groups: result.groups ?? [], details: result.details ?? [] };
+export async function fetchExactDedup(sourceId?: number, opts?: { limit?: number; offset?: number }): Promise<ExactDedupResponse> {
+  const result = await request<ExactDedupResponse>("/dedup/exact", {
+    query: { source_id: sourceId, limit: opts?.limit, offset: opts?.offset },
+  });
+  return {
+    groups: result.groups ?? [],
+    details: result.details ?? [],
+    total: result.total,
+    total_wasted_bytes: result.total_wasted_bytes,
+    hardlink_only_groups: result.hardlink_only_groups,
+  };
 }
 
 export function runFolderDedup(sourceId?: number) {
@@ -465,11 +565,16 @@ export function runMediaSimilar(sourceId?: number) {
   });
 }
 
-export async function fetchMediaSimilar(type: "image" | "video" | "audio", maxDistance = 8, sourceId?: number): Promise<MediaSimilarResponse> {
+export async function fetchMediaSimilar(
+  type: "image" | "video" | "audio",
+  maxDistance = 8,
+  sourceId?: number,
+  opts?: { limit?: number; offset?: number },
+): Promise<MediaSimilarResponse> {
   const result = await request<MediaSimilarResponse>("/media/similar", {
-    query: { type, max_distance: maxDistance, source_id: sourceId },
+    query: { type, max_distance: maxDistance, source_id: sourceId, limit: opts?.limit, offset: opts?.offset },
   });
-  return { clusters: result.clusters ?? [], files: result.files ?? {} };
+  return { clusters: result.clusters ?? [], files: result.files ?? {}, total: result.total };
 }
 
 export async function runScrub(sourceId?: number): Promise<ScrubReport> {
@@ -495,11 +600,20 @@ export async function runInspect(sourceId?: number) {
   return { issues: issues ?? [] };
 }
 
-export async function fetchIssues(sourceId?: number) {
-  const { issues } = await request<{ issues: HealthIssue[] | null }>("/integrity/issues", {
-    query: { source_id: sourceId },
+export async function fetchIssues(
+  opts?: number | { sourceId?: number; kind?: "all" | "mismatch" | "corrupt"; limit?: number; offset?: number },
+) {
+  const normalized = typeof opts === "number" ? { sourceId: opts } : (opts ?? {});
+  const result = await request<{ issues: HealthIssue[] | null; total?: number }>("/integrity/issues", {
+    query: {
+      source_id: normalized.sourceId,
+      kind: normalized.kind && normalized.kind !== "all" ? normalized.kind : undefined,
+      limit: normalized.limit,
+      offset: normalized.offset,
+    },
   });
-  return { issues: issues ?? [] };
+  const issues = result.issues ?? [];
+  return { issues, total: result.total ?? issues.length };
 }
 
 export async function fetchProtectedPaths() {
@@ -550,6 +664,10 @@ export function detachFileTag(fileId: number, tagId: number) {
 export async function executeRemediation(req: RemediationRequest): Promise<RemediationReport> {
   const report = await request<RemediationReport>("/remediate", { method: "POST", body: req });
   return { ...report, results: report.results ?? [] };
+}
+
+export function isFilmstripThumb(thumbPath: string | null | undefined): boolean {
+  return Boolean(thumbPath && thumbPath.trim().toLowerCase().endsWith("_filmstrip.webp"));
 }
 
 export function thumbUrl(thumbPath: string | null | undefined) {

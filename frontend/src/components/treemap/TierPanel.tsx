@@ -18,7 +18,8 @@ export function TierPanel({ report, loading, error }: { report: TierReport | nul
   const buckets = tierOrder.map(
     (tier) => report?.buckets.find((bucket) => bucket.tier === tier) ?? { tier, file_count: 0, total_bytes: 0 },
   );
-  const total = report?.total_bytes ?? 0;
+  const totalBytes = report?.total_bytes ?? 0;
+  const totalFiles = report?.total_files ?? 0;
 
   return (
     <section className="space-y-4 rounded-md border border-[#242927] bg-[#131615] p-5" aria-labelledby="tiers-heading">
@@ -28,42 +29,80 @@ export function TierPanel({ report, loading, error }: { report: TierReport | nul
           <h2 id="tiers-heading" className="text-base font-semibold">Hot / Warm / Cold / Frozen Capacity</h2>
         </div>
         <span className="font-mono text-xs text-[#8b948f]">
-          {loading ? "Loading tiers…" : `${formatBytes(total)} · ${(report?.total_files ?? 0).toLocaleString()} files`}
+          {loading ? "Loading tiers…" : `${formatBytes(totalBytes)} · ${totalFiles.toLocaleString()} files`}
         </span>
       </div>
 
       {error && <p role="alert" className="rounded border border-[#ef4444]/40 bg-[#ef4444]/10 p-3 text-sm text-[#ef4444]">{error}</p>}
 
-      <div
-        className="flex h-6 w-full overflow-hidden rounded border border-[#242927] bg-[#0b0d0c]"
-        role="img"
-        aria-label={buckets.map((b) => `${tierMeta[b.tier].label} ${share(b.total_bytes, total).toFixed(1)}%`).join(", ")}
-      >
-        {buckets.map((bucket) => {
-          const width = share(bucket.total_bytes, total);
-          if (width <= 0) return null;
-          return (
-            <div
-              key={bucket.tier}
-              className={`${tierMeta[bucket.tier].bar} h-full transition-[width]`}
-              style={{ width: `${width}%` }}
-              title={`${tierMeta[bucket.tier].label}: ${formatBytes(bucket.total_bytes)} (${width.toFixed(1)}%)`}
-            />
-          );
-        })}
+      <div className="space-y-2.5">
+        <div className="space-y-1">
+          <div className="flex items-center justify-between font-mono text-[11px] text-[#8b948f]">
+            <span className="uppercase tracking-wider">Capacity Share (% Bytes)</span>
+            <span className="tabular-nums text-[#f3f2ed]">{formatBytes(totalBytes)}</span>
+          </div>
+          <div
+            className="flex h-5 w-full overflow-hidden rounded border border-[#242927] bg-[#0b0d0c]"
+            role="img"
+            aria-label={buckets.map((b) => `${tierMeta[b.tier].label} ${share(b.total_bytes, totalBytes).toFixed(1)}% of capacity`).join(", ")}
+          >
+            {buckets.map((bucket) => {
+              const width = share(bucket.total_bytes, totalBytes);
+              if (width <= 0) return null;
+              return (
+                <div
+                  key={bucket.tier}
+                  className={`${tierMeta[bucket.tier].bar} h-full transition-[width]`}
+                  style={{ width: `${width}%` }}
+                  title={`${tierMeta[bucket.tier].label}: ${formatBytes(bucket.total_bytes)} (${width.toFixed(1)}% bytes)`}
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between font-mono text-[11px] text-[#8b948f]">
+            <span className="uppercase tracking-wider">File Count Share (% Files)</span>
+            <span className="tabular-nums text-[#f3f2ed]">{totalFiles.toLocaleString()} files</span>
+          </div>
+          <div
+            className="flex h-5 w-full overflow-hidden rounded border border-[#242927] bg-[#0b0d0c]"
+            role="img"
+            aria-label={buckets.map((b) => `${tierMeta[b.tier].label} ${share(b.file_count, totalFiles).toFixed(1)}% of files`).join(", ")}
+          >
+            {buckets.map((bucket) => {
+              const width = share(bucket.file_count, totalFiles);
+              if (width <= 0) return null;
+              return (
+                <div
+                  key={bucket.tier}
+                  className={`${tierMeta[bucket.tier].bar} h-full opacity-85 transition-[width]`}
+                  style={{ width: `${width}%` }}
+                  title={`${tierMeta[bucket.tier].label}: ${bucket.file_count.toLocaleString()} files (${width.toFixed(1)}% count)`}
+                />
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {buckets.map((bucket) => {
           const meta = tierMeta[bucket.tier];
+          const byteShare = share(bucket.total_bytes, totalBytes);
+          const countShare = share(bucket.file_count, totalFiles);
           return (
             <div key={bucket.tier} className={`space-y-2 rounded-md border border-[#242927] border-t-2 ${meta.border} bg-[#0b0d0c] p-4`}>
               <div className="flex items-center justify-between font-mono text-xs">
                 <span className={`uppercase tracking-wider ${meta.text}`}>{meta.label}</span>
-                <span className="tabular-nums text-[#8b948f]">{share(bucket.total_bytes, total).toFixed(1)}%</span>
+                <span className="tabular-nums text-[#8b948f]">{byteShare.toFixed(1)}% bytes</span>
               </div>
               <div className="font-mono text-xl font-semibold tabular-nums text-[#f3f2ed]">{formatBytes(bucket.total_bytes)}</div>
-              <div className="font-mono text-xs tabular-nums text-[#8b948f]">{bucket.file_count.toLocaleString()} files</div>
+              <div className="flex items-center justify-between font-mono text-xs tabular-nums text-[#8b948f]">
+                <span>{bucket.file_count.toLocaleString()} files</span>
+                <span>{countShare.toFixed(1)}% count</span>
+              </div>
               <p className="text-xs text-[#8b948f]">{meta.hint}</p>
             </div>
           );

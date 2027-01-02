@@ -3,7 +3,11 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type SnapshotRecord struct {
@@ -39,6 +43,253 @@ func (s *Store) ListFilesForAnalytics(ctx context.Context, sourceID int64) ([]Fi
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ComputeTierAggregates computes Hot/Warm/Cold/Frozen file counts and bytes in a single
+// covering-index pass (idx_files_source_meta) without loading file rows into memory.
+// Boundaries match analytics.tierIndex: mtime <= 0 or mtime <= coldCutNS is Frozen,
+// mtime > hotCutNS is Hot, mtime > warmCutNS is Warm, mtime > coldCutNS is Cold.
+func (s *Store) ComputeTierAggregates(ctx context.Context, sourceID int64, hotCutNS, warmCutNS, coldCutNS int64) (totalFiles, totalBytes int64, counts [4]int64, bytes [4]int64, err error) {
+	query := `SELECT
+		COUNT(*),
+		COALESCE(SUM(size_bytes), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns > ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns > ? THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns <= ? AND mtime_ns > ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns <= ? AND mtime_ns > ? THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns <= ? AND mtime_ns > ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns > 0 AND mtime_ns <= ? AND mtime_ns > ? THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns <= 0 OR mtime_ns <= ? THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN mtime_ns <= 0 OR mtime_ns <= ? THEN size_bytes ELSE 0 END), 0)
+		FROM files`
+	args := []any{
+		hotCutNS, hotCutNS,
+		hotCutNS, warmCutNS, hotCutNS, warmCutNS,
+		warmCutNS, coldCutNS, warmCutNS, coldCutNS,
+		coldCutNS, coldCutNS,
+	}
+	if sourceID > 0 {
+		query += ` WHERE source_id = ?`
+		args = append(args, sourceID)
+	}
+	err = s.ro.QueryRowContext(ctx, query, args...).Scan(
+		&totalFiles, &totalBytes,
+		&counts[0], &bytes[0],
+		&counts[1], &bytes[1],
+		&counts[2], &bytes[2],
+		&counts[3], &bytes[3],
+	)
+	return totalFiles, totalBytes, counts, bytes, err
+}
+
+// ComputeSizeBrackets aggregates counts and byte totals across 9 logarithmic size brackets
+// using covering index idx_files_size (all sources) or idx_files_source_meta (single source).
+func (s *Store) ComputeSizeBrackets(ctx context.Context, sourceID int64) (totalFiles, totalBytes int64, counts [9]int64, bytes [9]int64, err error) {
+	query := `SELECT
+		COUNT(*),
+		COALESCE(SUM(size_bytes), 0),
+		COALESCE(SUM(CASE WHEN size_bytes <= 0 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes <= 0 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1 AND size_bytes < 10240 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1 AND size_bytes < 10240 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10240 AND size_bytes < 102400 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10240 AND size_bytes < 102400 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 102400 AND size_bytes < 1048576 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 102400 AND size_bytes < 1048576 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1048576 AND size_bytes < 10485760 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1048576 AND size_bytes < 10485760 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10485760 AND size_bytes < 104857600 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10485760 AND size_bytes < 104857600 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 104857600 AND size_bytes < 1073741824 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 104857600 AND size_bytes < 1073741824 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1073741824 AND size_bytes < 10737418240 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 1073741824 AND size_bytes < 10737418240 THEN size_bytes ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10737418240 THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN size_bytes >= 10737418240 THEN size_bytes ELSE 0 END), 0)
+		FROM files`
+	var args []any
+	if sourceID > 0 {
+		query += ` WHERE source_id = ?`
+		args = append(args, sourceID)
+	}
+	err = s.ro.QueryRowContext(ctx, query, args...).Scan(
+		&totalFiles, &totalBytes,
+		&counts[0], &bytes[0],
+		&counts[1], &bytes[1],
+		&counts[2], &bytes[2],
+		&counts[3], &bytes[3],
+		&counts[4], &bytes[4],
+		&counts[5], &bytes[5],
+		&counts[6], &bytes[6],
+		&counts[7], &bytes[7],
+		&counts[8], &bytes[8],
+	)
+	return totalFiles, totalBytes, counts, bytes, err
+}
+
+// ListTopSizedFiles selects the largest file IDs from the covering index, then hydrates
+// metadata without extracted_text via GetFilesByIDs.
+func (s *Store) ListTopSizedFiles(ctx context.Context, sourceID int64, minSize, maxSize *int64, limit int) ([]FileRecord, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var b strings.Builder
+	var args []any
+	b.WriteString(`SELECT id FROM files WHERE 1=1`)
+	if sourceID > 0 {
+		b.WriteString(` AND source_id = ?`)
+		args = append(args, sourceID)
+	}
+	if minSize != nil {
+		b.WriteString(` AND size_bytes >= ?`)
+		args = append(args, *minSize)
+	}
+	if maxSize != nil {
+		b.WriteString(` AND size_bytes <= ?`)
+		args = append(args, *maxSize)
+	}
+	b.WriteString(` ORDER BY size_bytes DESC, id DESC LIMIT ?`)
+	args = append(args, limit)
+
+	rows, err := s.ro.QueryContext(ctx, b.String(), args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(ids) == 0 {
+		return []FileRecord{}, nil
+	}
+	byID, err := s.GetFilesByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FileRecord, 0, len(ids))
+	for _, id := range ids {
+		if rec, ok := byID[id]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// StreamFilePathsAndSizes streams (rel_path, size_bytes) directly from covering index
+// idx_files_source_meta without buffering all rows in memory.
+func (s *Store) StreamFilePathsAndSizes(ctx context.Context, sourceID int64, fn func(relPath string, sizeBytes int64)) error {
+	query := `SELECT rel_path, size_bytes FROM files`
+	var args []any
+	if sourceID > 0 {
+		query += ` WHERE source_id = ?`
+		args = append(args, sourceID)
+	}
+	rows, err := s.ro.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var relPath string
+		var sizeBytes int64
+		if err := rows.Scan(&relPath, &sizeBytes); err != nil {
+			return err
+		}
+		fn(relPath, sizeBytes)
+	}
+	return rows.Err()
+}
+
+// ListDirectDirectoryFiles returns the largest direct child files inside (sourceID, dirPath)
+// along with the total direct file count. Uses covering index idx_files_source_meta.
+func (s *Store) ListDirectDirectoryFiles(ctx context.Context, sourceID int64, dirPath string, limit int) ([]FileRecord, int64, error) {
+	if sourceID <= 0 {
+		return nil, 0, errors.New("source_id must be positive")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	dir := strings.Trim(strings.ReplaceAll(dirPath, "\\", "/"), "/")
+	var rows *sql.Rows
+	var err error
+	if dir == "" || dir == "." {
+		rows, err = s.ro.QueryContext(ctx,
+			`SELECT id, size_bytes FROM files WHERE source_id = ? AND instr(rel_path, '/') = 0`,
+			sourceID)
+	} else {
+		prefix := dir + "/"
+		upper := dir + "0" // ASCII '/' + 1 == '0'
+		charOffset := utf8.RuneCountInString(prefix) + 1
+		rows, err = s.ro.QueryContext(ctx,
+			`SELECT id, size_bytes FROM files WHERE source_id = ? AND rel_path >= ? AND rel_path < ? AND instr(substr(rel_path, ?), '/') = 0`,
+			sourceID, prefix, upper, charOffset)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	type sizedID struct {
+		id   int64
+		size int64
+	}
+	var matches []sizedID
+	for rows.Next() {
+		var item sizedID
+		if err := rows.Scan(&item.id, &item.size); err != nil {
+			_ = rows.Close()
+			return nil, 0, err
+		}
+		matches = append(matches, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, 0, err
+	}
+	_ = rows.Close()
+
+	total := int64(len(matches))
+	if total == 0 {
+		return []FileRecord{}, 0, nil
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].size != matches[j].size {
+			return matches[i].size > matches[j].size
+		}
+		return matches[i].id > matches[j].id
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	ids := make([]int64, len(matches))
+	for i, m := range matches {
+		ids[i] = m.id
+	}
+	byID, err := s.GetFilesByIDs(ctx, ids)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]FileRecord, 0, len(ids))
+	for _, id := range ids {
+		if rec, ok := byID[id]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, total, nil
 }
 
 const captureLayout = "2006-01-02T15:04:05.000000000Z"

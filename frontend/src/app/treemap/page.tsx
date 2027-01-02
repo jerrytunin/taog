@@ -1,14 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { captureSnapshots, fetchSources, fetchTiers, type SourceItem, type TierReport } from "@/lib/api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { RemediationModal } from "@/components/RemediationModal";
+import { FileTypesPanel } from "@/components/analytics/FileTypesPanel";
+import { SizeParetoChart } from "@/components/analytics/SizeParetoChart";
+import { FileDetailDrawer } from "@/components/search/FileDetailDrawer";
 import { GrowthPanel } from "@/components/treemap/GrowthPanel";
 import { TierPanel } from "@/components/treemap/TierPanel";
 import { TreemapExplorer } from "@/components/treemap/TreemapExplorer";
+import {
+  captureSnapshots,
+  fetchSources,
+  fetchTiers,
+  type ActionMode,
+  type FileRecord,
+  type SourceItem,
+  type TierReport,
+} from "@/lib/api";
 
 const controlButton =
-  "rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2 text-sm hover:border-[#8b948f] disabled:cursor-not-allowed disabled:opacity-40";
+  "cursor-pointer rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2 text-sm hover:border-[#8b948f] disabled:cursor-not-allowed disabled:opacity-40";
 
 export default function TreemapPage() {
   const [sources, setSources] = useState<SourceItem[]>([]);
@@ -20,6 +32,11 @@ export default function TreemapPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [capturing, setCapturing] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [inspectFileId, setInspectFileId] = useState<number | null>(null);
+  const [quarantineTarget, setQuarantineTarget] = useState<FileRecord | null>(null);
+
+  const sourceNames = useMemo(() => new Map(sources.map((s) => [s.id, s.name])), [sources]);
+  const sourceLabel = useCallback((id: number) => sourceNames.get(id) ?? `src ${id}`, [sourceNames]);
 
   useEffect(() => {
     fetchSources()
@@ -62,16 +79,17 @@ export default function TreemapPage() {
 
   const noFiles = !tiersLoading && !tiersError && tiers !== null && tiers.total_files === 0;
   const viewKey = sourceId ?? "all";
+  const quarantineModes: ActionMode[] = quarantineTarget?.ext_mismatch ? ["quarantine", "fix_extension"] : ["quarantine"];
 
   return (
     <div className="space-y-6">
       <section className="rounded-md border border-[#242927] bg-[#131615] p-5">
         <p className="font-mono text-[11px] uppercase tracking-widest text-[#f59e0b]">Tab 02 // Storage Analytics</p>
         <h1 className="mt-1 text-xl font-semibold tracking-tight">
-          Interactive Treemap, 24h/7d/30d Growth Diff & Cold Data Tiering
+          Semantic Treemap, Size Pareto, File Types, Growth Diff &amp; Data Tiering
         </h1>
         <p className="mt-2 text-sm text-[#8b948f]">
-          Directory totals roll up from the live file index; growth deltas compare historical directory snapshots.
+          Directory totals, Pareto brackets, extensions and tiering run directly over covering SQLite indexes for fast multi-terabyte analysis.
         </p>
       </section>
 
@@ -115,19 +133,56 @@ export default function TreemapPage() {
           <p className="font-mono text-xs uppercase tracking-widest text-[#8b948f]">No Files Indexed Yet</p>
           <p className="mx-auto max-w-xl text-sm text-[#8b948f]">
             Register a source and run a scan from the{" "}
-            <Link href="/sources" className="text-[#06b6d4] hover:underline">Sources tab</Link>; the treemap, growth deltas and tiering
-            populate as soon as files land in the index.
+            <Link href="/sources" className="text-[#06b6d4] hover:underline">Sources tab</Link>; the treemap, Pareto chart, file types,
+            growth deltas and tiering populate as soon as files land in the index.
           </p>
         </section>
       ) : (
         <>
-          <TreemapExplorer key={viewKey} sourceId={sourceId} reloadKey={reloadKey} />
+          <TreemapExplorer
+            key={viewKey}
+            sourceId={sourceId}
+            reloadKey={reloadKey}
+            onInspectFile={setInspectFileId}
+          />
+          <SizeParetoChart
+            sourceId={sourceId}
+            reloadKey={reloadKey}
+            onInspectFile={setInspectFileId}
+            sourceName={sourceLabel}
+          />
+          <FileTypesPanel
+            sourceId={sourceId}
+            reloadKey={reloadKey}
+            onInspectFile={setInspectFileId}
+            sourceName={sourceLabel}
+          />
           <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
             <GrowthPanel sourceId={sourceId} reloadKey={reloadKey} />
             <TierPanel report={tiers} loading={tiersLoading} error={tiersError} />
           </div>
         </>
       )}
+
+      <FileDetailDrawer
+        fileId={inspectFileId}
+        sourceName={sourceLabel}
+        onClose={() => setInspectFileId(null)}
+        onQuarantine={(file) => {
+          setInspectFileId(null);
+          setQuarantineTarget(file);
+        }}
+      />
+
+      <RemediationModal
+        open={quarantineTarget !== null}
+        onClose={() => setQuarantineTarget(null)}
+        title={quarantineTarget ? `Quarantine ${quarantineTarget.filename}` : "Quarantine"}
+        targets={quarantineTarget ? [quarantineTarget] : []}
+        allowedModes={quarantineModes}
+        defaultMode="quarantine"
+        onCompleted={() => setReloadKey((key) => key + 1)}
+      />
     </div>
   );
 }

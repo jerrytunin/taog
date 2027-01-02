@@ -117,3 +117,51 @@ func (s *Store) ListAudioFiles(ctx context.Context, sourceID int64) ([]FileRecor
 	q += ` ORDER BY id`
 	return s.queryPerceptualFileRecords(ctx, q, args...)
 }
+
+// ListAudioFilesLimited selects up to limit audio file IDs using partial index idx_files_audio,
+// then hydrates metadata without extracted_text via GetFilesByIDs.
+func (s *Store) ListAudioFilesLimited(ctx context.Context, sourceID int64, limit int) ([]FileRecord, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	q := `SELECT id FROM files WHERE is_corrupt = 0 AND magic_mime LIKE 'audio/%'`
+	var args []any
+	if sourceID > 0 {
+		q += ` AND source_id = ?`
+		args = append(args, sourceID)
+	}
+	q += ` ORDER BY id LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.ro.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	if len(ids) == 0 {
+		return []FileRecord{}, nil
+	}
+	byID, err := s.GetFilesByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FileRecord, 0, len(ids))
+	for _, id := range ids {
+		if rec, ok := byID[id]; ok {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}

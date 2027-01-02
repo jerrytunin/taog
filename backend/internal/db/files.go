@@ -318,7 +318,8 @@ func (s *Store) SearchFilesWithOptions(ctx context.Context, opts SearchOptions) 
 
 	filterSQL, filterArgs := buildSearchFilters(opts)
 	if opts.Query == "" {
-		return s.searchBrowse(ctx, filterSQL, filterArgs, opts.Limit, opts.Offset)
+		useCoveringIDs := opts.Ext == "" && opts.Mime == ""
+		return s.searchBrowse(ctx, filterSQL, filterArgs, opts.Limit, opts.Offset, useCoveringIDs)
 	}
 
 	match := opts.Query
@@ -399,8 +400,47 @@ func scanSearchRows(rows *sql.Rows) ([]FileRecord, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) searchBrowse(ctx context.Context, filterSQL string, filterArgs []any, limit, offset int) ([]FileRecord, error) {
+func (s *Store) searchBrowse(ctx context.Context, filterSQL string, filterArgs []any, limit, offset int, useCoveringIDs bool) ([]FileRecord, error) {
 	args := append(append([]any(nil), filterArgs...), limit, offset)
+	if useCoveringIDs {
+		rows, err := s.ro.QueryContext(ctx, `
+			SELECT f.id
+			FROM files f
+			WHERE 1 = 1`+filterSQL+`
+			ORDER BY f.size_bytes DESC, f.id ASC
+			LIMIT ? OFFSET ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		if len(ids) == 0 {
+			return []FileRecord{}, nil
+		}
+		byID, err := s.GetFilesByIDs(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]FileRecord, 0, len(ids))
+		for _, id := range ids {
+			if rec, ok := byID[id]; ok {
+				out = append(out, rec)
+			}
+		}
+		return out, nil
+	}
 	rows, err := s.ro.QueryContext(ctx, `
 		SELECT f.id, f.source_id, f.rel_path, f.filename, f.ext, f.size_bytes, f.mtime_ns, f.device_id, f.inode,
 			f.magic_mime, f.ext_mismatch, f.is_corrupt, f.partial_hash, f.blake3_hash, f.phash,

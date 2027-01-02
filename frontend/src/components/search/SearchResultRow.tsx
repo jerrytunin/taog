@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { formatBytes, thumbUrl, type FileRecord } from "@/lib/api";
+import { formatBytes, type FileRecord } from "@/lib/api";
+import { FilmstripThumb } from "@/components/FilmstripThumb";
 import { FileTagManager } from "./FileTagManager";
 
 const EXCERPT_LIMIT = 180;
@@ -12,25 +13,6 @@ function excerpt(text: string) {
   const cut = clean.slice(0, EXCERPT_LIMIT);
   const lastSpace = cut.lastIndexOf(" ");
   return `${(lastSpace > EXCERPT_LIMIT * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
-}
-
-function ResultThumb({ file }: { file: FileRecord }) {
-  const [failed, setFailed] = useState(false);
-  const src = thumbUrl(file.thumb_path);
-  const label = (file.ext || "file").replace(/^\./, "").slice(0, 5).toUpperCase() || "FILE";
-  if (src && !failed) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element -- thumbnails are served by the Go API, not next/image.
-      <img src={src} alt="" loading="lazy" onError={() => setFailed(true)}
-        className="h-14 w-14 shrink-0 rounded border border-[#242927] bg-[#0b0d0c] object-cover" />
-    );
-  }
-  return (
-    <div aria-hidden="true"
-      className="flex h-14 w-14 shrink-0 items-center justify-center rounded border border-[#242927] bg-[#0b0d0c] font-mono text-[10px] font-semibold tracking-wider text-[#8b948f]">
-      {label}
-    </div>
-  );
 }
 
 export function SearchResultRow({
@@ -50,7 +32,7 @@ export function SearchResultRow({
   return (
     <li className="px-4 py-3 hover:bg-[#0b0d0c]/50">
       <div className="flex gap-3">
-        <ResultThumb file={file} />
+        <FilmstripThumb file={file} variant="compact" />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <button
