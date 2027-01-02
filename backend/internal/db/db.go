@@ -66,9 +66,9 @@ func sqliteDSN(path string, readOnly bool) string {
 		sep = "&"
 	}
 	if readOnly {
-		return path + sep + "_busy_timeout=5000&_query_only=1&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32768)"
+		return path + sep + "_busy_timeout=30000&_query_only=1&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32768)"
 	}
-	return path + sep + "_busy_timeout=5000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)"
+	return path + sep + "_busy_timeout=30000&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=ON&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)"
 }
 
 // Open initializes the SQLite database in WAL mode and ensures all schema tables exist.
@@ -134,7 +134,7 @@ func configurePragmas(conn *sql.DB) error {
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
+		"PRAGMA busy_timeout=30000;",
 	}
 	for _, p := range pragmas {
 		if _, err := conn.Exec(p); err != nil {

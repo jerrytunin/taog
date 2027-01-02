@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +23,8 @@ const (
 	defaultBatchSize    = 100
 	progressInterval    = 200 * time.Millisecond
 	batchFlushInterval  = time.Second
+	batchFlushTimeout   = 5 * time.Minute
+	maxErrorSamples     = 10
 )
 
 var _ Scanner = (*Engine)(nil)
@@ -45,6 +48,13 @@ func WithDefaultConcurrency(n int) Option { return func(e *Engine) { e.defaultCo
 // WithBatchSize sets how many records the writer accumulates per transaction.
 func WithBatchSize(n int) Option { return func(e *Engine) { e.batchSize = n } }
 
+// WithExcludePatterns sets the default directory exclude patterns for scans.
+func WithExcludePatterns(patterns []string) Option {
+	return func(e *Engine) {
+		e.defaultExcludes = append([]string(nil), patterns...)
+	}
+}
+
 // Engine is the incremental filesystem scanner.
 type Engine struct {
 	store              *db.Store
@@ -53,6 +63,7 @@ type Engine struct {
 	thumbDir           string
 	defaultConcurrency int
 	batchSize          int
+	defaultExcludes    []string
 
 	mounts sync.Map // cleaned root path -> *mountLimiter
 }
@@ -80,7 +91,15 @@ func NewDefaultEngine(store *db.Store, thumbDir string, defaultConcurrency int) 
 		WithPreviewer(NewMediaPreviewer(nil)),
 		WithThumbDir(thumbDir),
 		WithDefaultConcurrency(defaultConcurrency),
+		WithExcludePatterns(DefaultExcludeDirs),
 	)
+}
+
+func (e *Engine) excludePatterns(opts ScanOptions) []string {
+	if len(opts.ExcludePatterns) > 0 {
+		return opts.ExcludePatterns
+	}
+	return e.defaultExcludes
 }
 
 // mountLimiter bounds concurrent file I/O against one mount root across all scans.
@@ -144,6 +163,23 @@ type fileJob struct {
 
 type counters struct {
 	visited, bytes, indexed, skipped, deleted, errs atomic.Int64
+	errMu                                           sync.Mutex
+	errSamples                                      []string
+}
+
+func (c *counters) recordError(path string, err error) {
+	c.errs.Add(1)
+	c.errMu.Lock()
+	defer c.errMu.Unlock()
+	if len(c.errSamples) < maxErrorSamples {
+		c.errSamples = append(c.errSamples, fmt.Sprintf("%s: %v", path, err))
+	}
+}
+
+func (c *counters) errorSamples() []string {
+	c.errMu.Lock()
+	defer c.errMu.Unlock()
+	return append([]string(nil), c.errSamples...)
 }
 
 type progressEmitter struct {
@@ -249,6 +285,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 
 	seen := make(map[string]struct{}, len(known))
 	var failedDirs []string
+	excludes := e.excludePatterns(opts)
 
 	walkErr := filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, werr error) error {
 		if pctx.Err() != nil {
@@ -267,7 +304,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 				return werr
 			}
 			// Unreadable entry: count it, and protect anything indexed beneath it from pruning.
-			cnt.errs.Add(1)
+			cnt.recordError(relPath, werr)
 			failedDirs = append(failedDirs, relPath)
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir
@@ -275,14 +312,20 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 			return nil
 		}
 		if d.IsDir() {
+			if path != walkRoot && shouldExcludeDir(d.Name(), relPath, excludes) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if d.Type()&fs.ModeSymlink != 0 || !d.Type().IsRegular() {
 			return nil
 		}
+		if shouldExcludeFile(d.Name()) {
+			return nil
+		}
 		info, ierr := d.Info()
 		if ierr != nil {
-			cnt.errs.Add(1)
+			cnt.recordError(relPath, ierr)
 			failedDirs = append(failedDirs, relPath)
 			return nil
 		}
@@ -326,13 +369,7 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 	}
 
 	// Protect index entries beneath directories/files we failed to read.
-	for _, bad := range failedDirs {
-		for rel := range known {
-			if rel == bad || strings.HasPrefix(rel, bad+"/") {
-				seen[rel] = struct{}{}
-			}
-		}
-	}
+	protectFailedSubtrees(failedDirs, known, seen)
 	deleted, err := e.store.DeleteMissingFiles(ctx, src.ID, seen)
 	if err != nil {
 		return err
@@ -341,8 +378,41 @@ func (e *Engine) Scan(ctx context.Context, opts ScanOptions, onProgress func(Sca
 	if err := e.store.UpdateSourceLastScan(ctx, src.ID, time.Now()); err != nil {
 		return err
 	}
+	if n := cnt.errs.Load(); n > 0 {
+		slog.Warn("scan completed with file errors", "source_id", src.ID, "errors", n, "samples", cnt.errorSamples())
+	}
 	prog.emit("", true)
 	return nil
+}
+
+func protectFailedSubtrees(failedDirs []string, known map[string]db.FileFingerprint, seen map[string]struct{}) {
+	if len(failedDirs) == 0 {
+		return
+	}
+	badSet := make(map[string]struct{}, len(failedDirs))
+	for _, bad := range failedDirs {
+		badSet[bad] = struct{}{}
+	}
+	for rel := range known {
+		if _, ok := seen[rel]; ok {
+			continue
+		}
+		if _, ok := badSet[rel]; ok {
+			seen[rel] = struct{}{}
+			continue
+		}
+		for i := strings.IndexByte(rel, '/'); i >= 0; {
+			if _, ok := badSet[rel[:i]]; ok {
+				seen[rel] = struct{}{}
+				break
+			}
+			next := strings.IndexByte(rel[i+1:], '/')
+			if next < 0 {
+				break
+			}
+			i += 1 + next
+		}
+	}
 }
 
 // writeBatches is the sole DB writer: it flushes every batchSize records (and
@@ -357,8 +427,9 @@ func (e *Engine) writeBatches(ctx context.Context, in <-chan db.FileRecord, cnt 
 		}
 		if firstErr == nil {
 			// Use a non-cancelable ctx so records already processed survive a cancelled scan.
-			fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), batchFlushTimeout)
 			if err := e.store.UpsertFilesBatch(fctx, batch); err != nil {
+				slog.Error("scanner batch upsert failed", "source_id", prog.sourceID, "batch_size", len(batch), "err", err)
 				firstErr = err
 				cancel()
 			} else {
@@ -404,7 +475,7 @@ func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOption
 
 	sniff, err := SniffFile(job.absPath, name)
 	if err != nil {
-		cnt.errs.Add(1)
+		cnt.recordError(job.relPath, err)
 		return db.FileRecord{}, false
 	}
 
@@ -434,7 +505,7 @@ func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOption
 			if ctx.Err() != nil {
 				return db.FileRecord{}, false
 			}
-			cnt.errs.Add(1)
+			cnt.recordError(job.relPath, xerr)
 		} else {
 			rec.ExtractedText = res.Text
 			rec.IsCorrupt = rec.IsCorrupt || res.IsCorrupt
@@ -452,7 +523,7 @@ func (e *Engine) processFile(ctx context.Context, src db.Source, opts ScanOption
 			if ctx.Err() != nil {
 				return db.FileRecord{}, false
 			}
-			cnt.errs.Add(1)
+			cnt.recordError(job.relPath, perr)
 		} else {
 			rec.ThumbPath = rel
 			rec.IsCorrupt = rec.IsCorrupt || corrupt

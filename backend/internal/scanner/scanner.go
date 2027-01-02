@@ -4,14 +4,15 @@ import "context"
 
 // ScanOptions configures an incremental filesystem indexing pass.
 type ScanOptions struct {
-	SourceID       int64
-	IOConcurrency  int
-	ExtractOCR     bool
-	Thumbnails     bool
-	SkipContent    bool   // skip text extraction and thumbnails (metadata only)
-	MaxTextBytes   int    // cap on extracted text stored per file
-	MaxExtractSize int64  // skip content extraction for files larger than this
-	ThumbDir       string // directory where generated thumbnails are cached
+	SourceID        int64
+	IOConcurrency   int
+	ExtractOCR      bool
+	Thumbnails      bool
+	SkipContent     bool     // skip text extraction and thumbnails (metadata only)
+	MaxTextBytes    int      // cap on extracted text stored per file
+	MaxExtractSize  int64    // skip content extraction for files larger than this
+	ThumbDir        string   // directory where generated thumbnails are cached
+	ExcludePatterns []string // directory exclude patterns; overrides engine defaults when non-empty
 }
 
 // ScanProgress reports live progress for SSE telemetry.

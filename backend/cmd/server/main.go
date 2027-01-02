@@ -23,9 +23,10 @@ func main() {
 	}
 	defer store.Close()
 
+	handler := api.NewServer(cfg, store)
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           api.NewServer(cfg, store),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -44,5 +45,8 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
+	}
+	if err := handler.Shutdown(10 * time.Second); err != nil {
+		log.Printf("background job shutdown error: %v", err)
 	}
 }

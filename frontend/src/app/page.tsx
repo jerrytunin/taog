@@ -1,29 +1,54 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RemediationModal } from "@/components/RemediationModal";
+import { FileDetailDrawer } from "@/components/search/FileDetailDrawer";
 import { GrowthPreview } from "@/components/search/GrowthPreview";
 import { LiveEventFeed } from "@/components/search/LiveEventFeed";
 import { SearchResultRow } from "@/components/search/SearchResultRow";
 import {
+  fetchSources,
   fetchStats,
   formatBytes,
   searchFiles,
   type ActionMode,
   type FileRecord,
+  type SearchOptions,
+  type SourceItem,
   type StatsResponse,
 } from "@/lib/api";
 import { useTaogEvents, type TaogEventEntry } from "@/lib/sse";
 
 const LIMITS = [25, 50, 100] as const;
 const MIN_QUERY_LENGTH = 2;
-const SAMPLE_QUERIES = ["pdf", "invoice", "IMG*", "\"tax return\"", "srt", "backup"];
+const SAMPLE_QUERIES = ["alldata", "pdf", "invoice", "IMG*", "\"tax return\"", "srt"];
 const STATS_EVENTS = new Set(["scan_complete", "remediation_complete", "bitrot_healed"]);
 
+const TYPE_OPTIONS = [
+  { value: "", label: "All Types" },
+  { value: "video", label: "Video" },
+  { value: "image", label: "Images" },
+  { value: "audio", label: "Audio" },
+  { value: "archive", label: "Archives" },
+  { value: "document", label: "Documents" },
+  { value: "code", label: "Code / Text" },
+];
+
+const SIZE_OPTIONS = [
+  { value: "", label: "Any Size" },
+  { value: String(1024 * 1024), label: "≥ 1 MiB" },
+  { value: String(10 * 1024 * 1024), label: "≥ 10 MiB" },
+  { value: String(100 * 1024 * 1024), label: "≥ 100 MiB" },
+  { value: String(1024 * 1024 * 1024), label: "≥ 1 GiB" },
+];
+
+const filterSelect =
+  "rounded border border-[#242927] bg-[#0b0d0c] px-2.5 py-1.5 font-mono text-xs text-[#f3f2ed] focus:border-[#f59e0b] focus:outline-none";
+
 const SUBSYSTEMS = [
-  { id: "S1", name: "Incremental Walker", spec: "inode + mtime diff, per-mount throttling", state: "Walker Live" },
-  { id: "S2", name: "Deep Content Extractor", spec: "SQLite FTS5, archives, Tesseract OCR, subtitles", state: "FTS5 Search Live" },
+  { id: "S1", name: "Incremental Walker", spec: "inode + mtime diff, excludes, per-mount throttling", state: "Walker Live" },
+  { id: "S2", name: "Deep Content Extractor", spec: "Weighted FTS5 + snippets, archives, OCR, subtitles", state: "FTS5 Search Live" },
   { id: "S3", name: "Filmstrip & Thumbnailer", spec: "WebP thumbs + 4-frame video hover sprites", state: "Thumbs Active" },
   { id: "S4", name: "3-Stage BLAKE3 + Inode", spec: "Size → 4KB Edge → Full BLAKE3 (0B hardlink dedup)", state: "Exact Dedup Live" },
   { id: "S5", name: "Merkle Folder Dedup", spec: "Whole-directory tree hash rollup", state: "Clone Finder Live" },
@@ -31,7 +56,7 @@ const SUBSYSTEMS = [
   { id: "S7", name: "Bit-Rot Self-Healer", spec: "Silent checksum drift detection + duplicate heal", state: "Scrub + Heal Live" },
   { id: "S8", name: "Magic-Byte Inspector", spec: "512B header MIME sniffing + 1-click fix extension", state: "Inspector Live" },
   { id: "S9", name: "Storage Delta & Tiers", spec: "Treemaps, 24h/7d/30d diffs, Hot/Warm/Cold/Frozen", state: "Analytics Live" },
-  { id: "S10", name: "Safe Remediation & MCP", spec: "Protected paths, Quarantine/Hardlink/Delete, JSON-RPC MCP", state: "Guarded REST + MCP" },
+  { id: "S10", name: "Async Jobs, Guard & MCP", spec: "Cancelable jobs, Protected paths, Quarantine, MCP", state: "Guarded REST + MCP" },
 ];
 
 interface SearchState {
@@ -39,21 +64,34 @@ interface SearchState {
   files: FileRecord[];
   latencyMs: number;
   limit: number;
+  hasMore: boolean;
+  opts: SearchOptions;
 }
 
 export default function CommandCenterPage() {
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState<number>(50);
+  const [scope, setScope] = useState<"all" | "name">("all");
+  const [sourceId, setSourceId] = useState<number | undefined>(undefined);
+  const [mime, setMime] = useState("");
+  const [ext, setExt] = useState("");
+  const [minSize, setMinSize] = useState("");
   const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [result, setResult] = useState<SearchState | null>(null);
   const [searchError, setSearchError] = useState("");
   const [hint, setHint] = useState("");
+  const [inspectFileId, setInspectFileId] = useState<number | null>(null);
   const [quarantineTarget, setQuarantineTarget] = useState<FileRecord | null>(null);
   const searchSeq = useRef(0);
 
+  const [sources, setSources] = useState<SourceItem[]>([]);
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [growthKey, setGrowthKey] = useState(0);
+
+  const sourceNames = useMemo(() => new Map(sources.map((s) => [s.id, s.name])), [sources]);
+  const sourceLabel = useCallback((id: number) => sourceNames.get(id) ?? `src ${id}`, [sourceNames]);
 
   const loadStats = useCallback(() => {
     fetchStats()
@@ -61,7 +99,10 @@ export default function CommandCenterPage() {
       .catch((err: unknown) => setStatsError(err instanceof Error ? err.message : "Failed to load stats"));
   }, []);
 
-  useEffect(() => { loadStats(); }, [loadStats]);
+  useEffect(() => {
+    loadStats();
+    fetchSources().then((res) => setSources(res.sources)).catch(() => {});
+  }, [loadStats]);
 
   const onEvent = useCallback((entry: TaogEventEntry) => {
     if (STATS_EVENTS.has(entry.event)) loadStats();
@@ -69,14 +110,28 @@ export default function CommandCenterPage() {
   }, [loadStats]);
   const { status, events, clearEvents } = useTaogEvents({ onEvent, maxEntries: 60 });
 
-  const runSearch = useCallback(async (raw: string, searchLimit: number) => {
+  const buildOpts = useCallback((searchLimit: number, offset = 0): SearchOptions => ({
+    scope,
+    sourceId,
+    mime: mime || undefined,
+    ext: ext.trim() || undefined,
+    minSize: minSize ? Number(minSize) : undefined,
+    limit: searchLimit,
+    offset,
+  }), [scope, sourceId, mime, ext, minSize]);
+
+  const hasFilters = !!(sourceId || mime || ext.trim() || minSize);
+
+  const runSearch = useCallback(async (raw: string, searchLimit: number, overrideOpts?: SearchOptions) => {
     const trimmed = raw.trim();
+    const opts = overrideOpts ?? buildOpts(searchLimit, 0);
+    const anyFilter = !!(opts.sourceId || opts.mime || opts.ext || opts.minSize !== undefined || opts.maxSize !== undefined);
     setSearchError("");
-    if (!trimmed) {
-      setHint("Enter a filename, path fragment, or extracted-text term to search.");
+    if (!trimmed && !anyFilter) {
+      setHint("Enter a search term or pick at least one filter (source, type, extension, or minimum size).");
       return;
     }
-    if (trimmed.length < MIN_QUERY_LENGTH) {
+    if (trimmed && trimmed.length < MIN_QUERY_LENGTH) {
       setHint(`Queries need at least ${MIN_QUERY_LENGTH} characters. Use a trailing * for prefix matches (e.g. IMG*).`);
       return;
     }
@@ -85,16 +140,45 @@ export default function CommandCenterPage() {
     setSearching(true);
     const started = performance.now();
     try {
-      const { files } = await searchFiles(trimmed, searchLimit);
+      const { files } = await searchFiles(trimmed, opts);
       if (seq !== searchSeq.current) return;
-      setResult({ query: trimmed, files, latencyMs: performance.now() - started, limit: searchLimit });
+      setResult({
+        query: trimmed,
+        files,
+        latencyMs: performance.now() - started,
+        limit: opts.limit ?? searchLimit,
+        hasMore: files.length >= (opts.limit ?? searchLimit),
+        opts,
+      });
     } catch (err) {
       if (seq !== searchSeq.current) return;
       setSearchError(err instanceof Error ? err.message : "Search request failed");
     } finally {
       if (seq === searchSeq.current) setSearching(false);
     }
-  }, []);
+  }, [buildOpts]);
+
+  async function loadMore() {
+    if (!result || loadingMore || !result.hasMore) return;
+    const seq = searchSeq.current;
+    setLoadingMore(true);
+    try {
+      const nextOpts: SearchOptions = { ...result.opts, offset: result.files.length };
+      const { files } = await searchFiles(result.query, nextOpts);
+      if (seq !== searchSeq.current) return;
+      setResult((prev) => prev ? {
+        ...prev,
+        files: [...prev.files, ...files],
+        hasMore: files.length >= prev.limit,
+      } : null);
+    } catch (err) {
+      if (seq === searchSeq.current) {
+        setSearchError(err instanceof Error ? err.message : "Failed to load more results");
+      }
+    } finally {
+      if (seq === searchSeq.current) setLoadingMore(false);
+    }
+  }
 
   function applySample(sample: string) {
     setQuery(sample);
@@ -104,10 +188,16 @@ export default function CommandCenterPage() {
   function clearSearch() {
     searchSeq.current++;
     setQuery("");
+    setScope("all");
+    setSourceId(undefined);
+    setMime("");
+    setExt("");
+    setMinSize("");
     setResult(null);
     setSearchError("");
     setHint("");
     setSearching(false);
+    setLoadingMore(false);
   }
 
   const quarantineModes: ActionMode[] = quarantineTarget?.ext_mismatch ? ["quarantine", "fix_extension"] : ["quarantine"];
@@ -141,20 +231,41 @@ export default function CommandCenterPage() {
         </div>
 
         <form role="search" onSubmit={(event) => { event.preventDefault(); void runSearch(query, limit); }}
-          className="flex flex-col gap-2 sm:flex-row">
-          <label htmlFor="fts-query" className="sr-only">Search query</label>
-          <input id="fts-query" type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search filenames, paths, OCR text, .srt subtitles, or archive entries (SQLite FTS5)..."
-            className="flex-1 rounded border border-[#242927] bg-[#0b0d0c] px-3.5 py-2.5 font-mono text-sm text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none" />
-          <label htmlFor="fts-limit" className="sr-only">Result limit</label>
-          <select id="fts-limit" value={limit} onChange={(event) => setLimit(Number(event.target.value))}
-            className="rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2.5 font-mono text-xs text-[#f3f2ed] focus:border-[#f59e0b] focus:outline-none">
-            {LIMITS.map((value) => <option key={value} value={value}>{value} rows</option>)}
-          </select>
-          <button type="submit" disabled={searching}
-            className="cursor-pointer rounded bg-[#f59e0b] px-5 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-[#0b0d0c] transition-colors hover:bg-[#f59e0b]/90 disabled:cursor-wait disabled:opacity-60">
-            {searching ? "Querying…" : "Query FTS5"}
-          </button>
+          className="space-y-2.5">
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <label htmlFor="fts-query" className="sr-only">Search query</label>
+            <input id="fts-query" type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search filenames, paths, OCR text, .srt subtitles, or archive entries (SQLite FTS5)..."
+              className="flex-1 rounded border border-[#242927] bg-[#0b0d0c] px-3.5 py-2.5 font-mono text-sm text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none" />
+            <label htmlFor="fts-limit" className="sr-only">Result limit</label>
+            <select id="fts-limit" value={limit} onChange={(event) => setLimit(Number(event.target.value))}
+              className="rounded border border-[#242927] bg-[#0b0d0c] px-3 py-2.5 font-mono text-xs text-[#f3f2ed] focus:border-[#f59e0b] focus:outline-none">
+              {LIMITS.map((value) => <option key={value} value={value}>{value} rows</option>)}
+            </select>
+            <button type="submit" disabled={searching}
+              className="cursor-pointer rounded bg-[#f59e0b] px-5 py-2.5 font-mono text-xs font-semibold uppercase tracking-wider text-[#0b0d0c] transition-colors hover:bg-[#f59e0b]/90 disabled:cursor-wait disabled:opacity-60">
+              {searching ? "Querying…" : "Query FTS5"}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Search scope" value={scope} onChange={(e) => setScope(e.target.value as "all" | "name")} className={filterSelect}>
+              <option value="all">All Content (Weighted)</option>
+              <option value="name">Names &amp; Paths Only</option>
+            </select>
+            <select aria-label="Filter by source" value={sourceId ?? ""} onChange={(e) => setSourceId(e.target.value ? Number(e.target.value) : undefined)} className={filterSelect}>
+              <option value="">All Sources</option>
+              {sources.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+            <select aria-label="Filter by file type" value={mime} onChange={(e) => setMime(e.target.value)} className={filterSelect}>
+              {TYPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <input aria-label="Filter by extension" value={ext} onChange={(e) => setExt(e.target.value)}
+              placeholder="ext (e.g. 7z)" className="w-28 rounded border border-[#242927] bg-[#0b0d0c] px-2.5 py-1.5 font-mono text-xs text-[#f3f2ed] placeholder:text-[#8b948f] focus:border-[#f59e0b] focus:outline-none" />
+            <select aria-label="Minimum file size" value={minSize} onChange={(e) => setMinSize(e.target.value)} className={filterSelect}>
+              {SIZE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
         </form>
 
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
@@ -165,7 +276,7 @@ export default function CommandCenterPage() {
               {sample}
             </button>
           ))}
-          {(query || result || searchError || hint) && (
+          {(query || hasFilters || result || searchError || hint) && (
             <button type="button" onClick={clearSearch}
               className="cursor-pointer rounded-full border border-[#242927] px-2.5 py-0.5 text-[#8b948f] hover:border-[#ef4444] hover:text-[#ef4444]">
               Clear
@@ -184,9 +295,9 @@ export default function CommandCenterPage() {
           <div className="overflow-hidden rounded border border-[#242927] bg-[#0b0d0c]/40">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#242927] px-4 py-2 font-mono text-[11px] text-[#8b948f]">
               <span>
-                <span className="text-[#f3f2ed]">{result.files.length.toLocaleString()}</span> match{result.files.length === 1 ? "" : "es"} for{" "}
-                <span className="text-[#f59e0b]">&quot;{result.query}&quot;</span>
-                {result.files.length >= result.limit && <span> · limit {result.limit} reached</span>}
+                <span className="text-[#f3f2ed]">{result.files.length.toLocaleString()}</span> match{result.files.length === 1 ? "" : "es"}
+                {result.query ? <> for <span className="text-[#f59e0b]">&quot;{result.query}&quot;</span></> : " (filtered browse)"}
+                {result.hasMore && <span> · more available</span>}
               </span>
               <span className="tabular-nums">
                 roundtrip <span className={result.latencyMs < 100 ? "text-[#10b981]" : "text-[#f59e0b]"}>{result.latencyMs.toFixed(1)} ms</span>
@@ -194,21 +305,40 @@ export default function CommandCenterPage() {
             </div>
             {result.files.length === 0 ? (
               <p className="p-6 text-center font-mono text-xs text-[#8b948f]">
-                No indexed files match <span className="text-[#f3f2ed]">&quot;{result.query}&quot;</span>. Try a prefix query like{" "}
-                <span className="text-[#f3f2ed]">{result.query.replace(/[*"]/g, "")}*</span> or scan more sources.
+                No indexed files match. Try switching scope to &ldquo;All Content&rdquo;, loosening filters, or adding a trailing <span className="text-[#f3f2ed]">*</span>.
               </p>
             ) : (
-              <ul className="max-h-[36rem] divide-y divide-[#242927] overflow-y-auto">
-                {result.files.map((file) => (
-                  <SearchResultRow key={file.id} file={file} onQuarantine={setQuarantineTarget} />
-                ))}
-              </ul>
+              <>
+                <ul className="max-h-[36rem] divide-y divide-[#242927] overflow-y-auto">
+                  {result.files.map((file) => (
+                    <SearchResultRow
+                      key={file.id}
+                      file={file}
+                      sourceLabel={sourceLabel(file.source_id)}
+                      onInspect={(f) => setInspectFileId(f.id)}
+                      onQuarantine={setQuarantineTarget}
+                    />
+                  ))}
+                </ul>
+                {result.hasMore && (
+                  <div className="border-t border-[#242927] p-3 text-center">
+                    <button
+                      type="button"
+                      disabled={loadingMore}
+                      onClick={() => void loadMore()}
+                      className="cursor-pointer rounded border border-[#242927] bg-[#131615] px-4 py-1.5 font-mono text-xs text-[#f59e0b] hover:border-[#f59e0b] disabled:opacity-50"
+                    >
+                      {loadingMore ? "Loading…" : `Load ${result.limit} more`}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         ) : !hint && !searchError && (
           <div className="rounded border border-dashed border-[#242927] bg-[#0b0d0c] p-4 font-mono text-xs text-[#8b948f]">
             {searching ? "Querying SQLite FTS5 index…" : (
-              <>SQLite WAL + FTS5 index is live. Use quoted phrases (<span className="text-[#f3f2ed]">&quot;tax return&quot;</span>) or prefix stars (<span className="text-[#f3f2ed]">IMG*</span>).</>
+              <>Filename and path matches are weighted above body text with compact snippets. Click any filename or <span className="text-[#f3f2ed]">Inspect</span> to view full extracted text and metadata.</>
             )}
           </div>
         )}
@@ -237,7 +367,7 @@ export default function CommandCenterPage() {
       <section className="overflow-hidden rounded-md border border-[#242927] bg-[#131615]">
         <div className="flex items-center justify-between border-b border-[#242927] px-5 py-3.5">
           <h2 className="font-mono text-xs uppercase tracking-widest text-[#f3f2ed]">10-Module Engine Matrix</h2>
-          <span className="font-mono text-[11px] text-[#8b948f]">Go 1.25 · Zero-CGO SQLite WAL</span>
+          <span className="font-mono text-[11px] text-[#8b948f]">Go 1.26 · Zero-CGO SQLite WAL</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
@@ -268,6 +398,16 @@ export default function CommandCenterPage() {
         </div>
       </section>
 
+      <FileDetailDrawer
+        fileId={inspectFileId}
+        sourceName={sourceLabel}
+        onClose={() => setInspectFileId(null)}
+        onQuarantine={(file) => {
+          setInspectFileId(null);
+          setQuarantineTarget(file);
+        }}
+      />
+
       <RemediationModal
         open={quarantineTarget !== null}
         onClose={() => setQuarantineTarget(null)}
@@ -277,7 +417,7 @@ export default function CommandCenterPage() {
         defaultMode="quarantine"
         onCompleted={() => {
           loadStats();
-          if (result) void runSearch(result.query, result.limit);
+          if (result) void runSearch(result.query, result.limit, result.opts);
         }}
       />
     </div>

@@ -321,15 +321,87 @@ export function createSource(payload: CreateSourcePayload) {
   return request<SourceItem>("/sources", { method: "POST", body: payload });
 }
 
+export interface JobRecord {
+  id: string;
+  kind: string;
+  source_id: number;
+  status: "running" | "completed" | "failed" | "cancelled";
+  started_at: string;
+  finished_at?: string;
+  duration_ms?: number;
+  message?: string;
+  error?: string;
+  result?: unknown;
+}
+
+export interface SearchOptions {
+  sourceId?: number;
+  ext?: string;
+  mime?: string;
+  scope?: "all" | "name";
+  minSize?: number;
+  maxSize?: number;
+  limit?: number;
+  offset?: number;
+}
+
+export function jobKindLabel(kind: string): string {
+  switch (kind) {
+    case "scan": return "Scan";
+    case "dedup_exact": return "Exact BLAKE3 Dedup";
+    case "dedup_folders": return "Merkle Folder Dedup";
+    case "media_similar": return "Perceptual Media Hash";
+    case "integrity_scrub": return "Bit-Rot Scrub";
+    case "integrity_inspect": return "Health Inspector";
+    default: return kind;
+  }
+}
+
 export function triggerScan(sourceId: number, sync?: boolean) {
-  return request<{ source_id: number; status: string }>(`/sources/${sourceId}/scan`, {
+  return request<{ source_id: number; status: string; job_id?: string }>(`/sources/${sourceId}/scan`, {
     method: "POST", query: { sync },
   });
 }
 
-export async function searchFiles(query: string, limit = 50) {
+export function cancelScan(sourceId: number) {
+  return request<{ cancelled: boolean; source_id: number; job_id: string }>(`/sources/${sourceId}/scan`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchJobs() {
+  const { jobs } = await request<{ jobs: JobRecord[] | null }>("/jobs");
+  return jobs ?? [];
+}
+
+export function cancelJob(jobId: string) {
+  return request<{ cancelled: boolean; job: JobRecord }>(`/jobs/${encodeURIComponent(jobId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function startEngineJob(path: string, sourceId?: number) {
+  return request<{ job: JobRecord }>(path, {
+    method: "POST",
+    query: { async: true, source_id: sourceId },
+  });
+}
+
+export async function searchFiles(query: string, limitOrOpts: number | SearchOptions = 50) {
+  const opts: SearchOptions = typeof limitOrOpts === "number" ? { limit: limitOrOpts } : limitOrOpts;
+  const trimmed = query.trim();
   const { files } = await request<{ files: FileRecord[] | null }>("/search", {
-    query: { q: query, limit },
+    query: {
+      q: trimmed || undefined,
+      scope: opts.scope && opts.scope !== "all" ? opts.scope : undefined,
+      source_id: opts.sourceId,
+      ext: opts.ext?.trim() || undefined,
+      mime: opts.mime?.trim() || undefined,
+      min_size: opts.minSize,
+      max_size: opts.maxSize,
+      limit: opts.limit ?? 50,
+      offset: opts.offset && opts.offset > 0 ? opts.offset : undefined,
+    },
   });
   return { files: files ?? [] };
 }

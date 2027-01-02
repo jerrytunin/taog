@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jerrytunin/taog/internal/analytics"
+	"github.com/jerrytunin/taog/internal/db"
 	"net/http"
 )
 
@@ -85,11 +86,17 @@ func mcpTools() []map[string]any {
 		{"name": "taog_storage_tiers", "description": "Report storage usage by tier.", "inputSchema": object{"type": "object", "properties": object{}}},
 		{
 			"name":        "taog_search_files",
-			"description": "Search indexed filenames, paths, OCR text, subtitles, and archive contents via SQLite FTS5.",
+			"description": "Search indexed filenames, paths, OCR text, subtitles, and archive contents via SQLite FTS5 (weighted bm25 with compact snippets).",
 			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"query": map[string]any{"type": "string"}},
-				"required":   []string{"query"},
+				"type": "object",
+				"properties": map[string]any{
+					"query":     map[string]any{"type": "string"},
+					"scope":     map[string]any{"type": "string", "enum": []string{"all", "name"}},
+					"source_id": map[string]any{"type": "integer"},
+					"ext":       map[string]any{"type": "string"},
+					"limit":     map[string]any{"type": "integer"},
+				},
+				"required": []string{"query"},
 			},
 		},
 		{
@@ -111,7 +118,15 @@ func mcpTools() []map[string]any {
 func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, error) {
 	var call struct {
 		Name      string
-		Arguments struct{ Query, Window, Status string }
+		Arguments struct {
+			Query    string `json:"query"`
+			Window   string `json:"window"`
+			Status   string `json:"status"`
+			Scope    string `json:"scope"`
+			Ext      string `json:"ext"`
+			SourceID int64  `json:"source_id"`
+			Limit    int    `json:"limit"`
+		}
 	}
 	if err := json.Unmarshal(params, &call); err != nil {
 		return nil, badInput("invalid tool parameters")
@@ -122,7 +137,23 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, err
 		if a.Query == "" {
 			return nil, badInput("query required")
 		}
-		return s.store.SearchFiles(ctx, a.Query, 50)
+		if a.Scope != "" && a.Scope != "all" && a.Scope != "name" {
+			return nil, badInput("invalid scope")
+		}
+		limit := a.Limit
+		if limit <= 0 {
+			limit = 25
+		}
+		if limit > 100 {
+			limit = 100
+		}
+		return s.store.SearchFilesWithOptions(ctx, db.SearchOptions{
+			Query:    a.Query,
+			Scope:    a.Scope,
+			SourceID: a.SourceID,
+			Ext:      a.Ext,
+			Limit:    limit,
+		})
 	case "taog_storage_growth":
 		if a.Window == "" {
 			a.Window = "24h"

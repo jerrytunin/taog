@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/jerrytunin/taog/internal/analytics"
 	"github.com/jerrytunin/taog/internal/db"
 	"github.com/jerrytunin/taog/internal/health"
 	"github.com/jerrytunin/taog/internal/scanner"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -39,6 +41,7 @@ func respond(w http.ResponseWriter, v any, err error) {
 		case errors.Is(err, db.ErrSourceNotFound):
 			writeError(w, 404, "source not found")
 		default:
+			slog.Error("api operation failed", "err", err)
 			writeError(w, 500, "operation failed")
 		}
 		return
@@ -47,10 +50,153 @@ func respond(w http.ResponseWriter, v any, err error) {
 }
 func (s *Server) engineRoutes() {
 	s.mux.HandleFunc("POST /api/v1/sources/{id}/scan", s.scan)
+	s.mux.HandleFunc("DELETE /api/v1/sources/{id}/scan", s.cancelScan)
+	s.mux.HandleFunc("GET /api/v1/jobs", s.listJobs)
+	s.mux.HandleFunc("DELETE /api/v1/jobs/{id}", s.cancelJob)
 	s.mux.HandleFunc("GET /api/v1/thumbs/{shard}/{file}", s.thumb)
-	for _, pattern := range []string{"GET /files/{id}", "GET /search", "POST /dedup/exact/run", "GET /dedup/exact", "POST /dedup/folders/run", "GET /dedup/folders", "POST /media/similar/run", "GET /media/similar", "POST /integrity/scrub", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "POST /integrity/inspect", "GET /integrity/issues", "GET /analytics/treemap", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
+	s.mux.HandleFunc("POST /api/v1/dedup/exact/run", s.handleEngineJob("dedup_exact", func(ctx context.Context, src int64) (any, string, error) {
+		rep, err := s.exact.Run(ctx, src)
+		if err != nil {
+			return nil, "", err
+		}
+		return rep, fmt.Sprintf("%d groups indexed", len(rep.Groups)), nil
+	}))
+	s.mux.HandleFunc("POST /api/v1/dedup/folders/run", s.handleEngineJob("dedup_folders", func(ctx context.Context, src int64) (any, string, error) {
+		n, err := s.folders.BuildMerkleTrees(ctx, src)
+		if err != nil {
+			return nil, "", err
+		}
+		return object{"directories": n}, fmt.Sprintf("%d directories hashed", n), nil
+	}))
+	s.mux.HandleFunc("POST /api/v1/media/similar/run", s.handleEngineJob("media_similar", func(ctx context.Context, src int64) (any, string, error) {
+		n, k, err := s.media.IndexMediaHashes(ctx, src)
+		if err != nil {
+			return nil, "", err
+		}
+		return object{"indexed": n, "skipped": k}, fmt.Sprintf("%d indexed, %d skipped", n, k), nil
+	}))
+	s.mux.HandleFunc("POST /api/v1/integrity/scrub", s.handleEngineJob("integrity_scrub", func(ctx context.Context, src int64) (any, string, error) {
+		report, err := s.scrubber.Scrub(ctx, src)
+		for _, ev := range report.Events {
+			s.alert(s.baseCtx, "bitrot_detected", ev)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		s.alert(s.baseCtx, "scrub_complete", report)
+		return report, fmt.Sprintf("%d checked, %d bit-rot detected", report.FilesChecked, report.BitRotDetected), nil
+	}))
+	s.mux.HandleFunc("POST /api/v1/integrity/inspect", s.handleEngineJob("integrity_inspect", func(ctx context.Context, src int64) (any, string, error) {
+		rows, err := s.inspector.InspectSource(ctx, src)
+		if err != nil {
+			return nil, "", err
+		}
+		return object{"issues": rows}, fmt.Sprintf("%d issues found", len(rows)), nil
+	}))
+	for _, pattern := range []string{"GET /files/{id}", "GET /search", "GET /dedup/exact", "GET /dedup/folders", "GET /media/similar", "GET /integrity/bitrot", "POST /integrity/bitrot/{id}/heal", "GET /integrity/issues", "GET /analytics/treemap", "POST /analytics/snapshots", "GET /analytics/growth", "GET /analytics/tiers"} {
 		method, path, _ := strings.Cut(pattern, " ")
 		s.mux.HandleFunc(method+" /api/v1"+path, func(w http.ResponseWriter, r *http.Request) { v, err := s.operation(r, path); respond(w, v, err) })
+	}
+}
+
+func parseOptionalSourceID(r *http.Request) (int64, error) {
+	q := r.URL.Query()
+	if !q.Has("source_id") || strings.TrimSpace(q.Get("source_id")) == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(q.Get("source_id"), 10, 64)
+	if err != nil || n < 1 {
+		return 0, badInput("invalid source_id")
+	}
+	return n, nil
+}
+
+func (s *Server) listJobs(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, object{"jobs": s.jobs.List()})
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, 400, "invalid job ID")
+		return
+	}
+	job, err := s.jobs.Cancel(id)
+	switch {
+	case errors.Is(err, ErrJobNotFound):
+		writeError(w, 404, "job not found")
+	case errors.Is(err, ErrJobNotRunning):
+		writeError(w, 409, "job is not running")
+	case err != nil:
+		slog.Error("cancel job failed", "job_id", id, "err", err)
+		writeError(w, 500, "failed to cancel job")
+	default:
+		slog.Info("job cancellation requested", "job_id", job.ID, "kind", job.Kind, "source_id", job.SourceID)
+		writeJSON(w, http.StatusOK, object{"cancelled": true, "job": job})
+	}
+}
+
+func (s *Server) cancelScan(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, 400, "invalid source ID")
+		return
+	}
+	job, ok := s.jobs.CancelScan(id)
+	if !ok {
+		writeError(w, 404, "no running scan for source")
+		return
+	}
+	slog.Info("scan cancellation requested", "job_id", job.ID, "source_id", id)
+	writeJSON(w, http.StatusOK, object{"cancelled": true, "source_id": id, "job_id": job.ID})
+}
+
+func (s *Server) handleEngineJob(kind string, fn func(context.Context, int64) (any, string, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		source, err := parseOptionalSourceID(r)
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		isAsync := r.URL.Query().Get("async") == "true"
+		parent := r.Context()
+		if isAsync {
+			parent = s.baseCtx
+		}
+		job, jobCtx, finish, err := s.jobs.Start(parent, kind, source)
+		if errors.Is(err, ErrJobConflict) {
+			writeError(w, http.StatusConflict, kind+" already running")
+			return
+		}
+		if err != nil {
+			respond(w, nil, err)
+			return
+		}
+		s.hub.Publish("job_started", job)
+		slog.Info("job started", "job_id", job.ID, "kind", kind, "source_id", source, "async", isAsync)
+
+		execJob := func() (any, error) {
+			res, msg, runErr := fn(jobCtx, source)
+			done := finish(res, msg, runErr)
+			s.hub.Publish("job_complete", done)
+			switch done.Status {
+			case JobStatusCompleted:
+				slog.Info("job completed", "job_id", done.ID, "kind", kind, "source_id", source, "duration_ms", done.DurationMS, "message", done.Message)
+			case JobStatusCancelled:
+				slog.Warn("job cancelled", "job_id", done.ID, "kind", kind, "source_id", source, "duration_ms", done.DurationMS)
+			default:
+				slog.Error("job failed", "job_id", done.ID, "kind", kind, "source_id", source, "duration_ms", done.DurationMS, "err", runErr)
+			}
+			return res, runErr
+		}
+
+		if isAsync {
+			go func() { _, _ = execJob() }()
+			writeJSON(w, http.StatusAccepted, object{"job": job})
+			return
+		}
+		res, runErr := execJob()
+		respond(w, res, runErr)
 	}
 }
 func (s *Server) thumb(w http.ResponseWriter, r *http.Request) {
@@ -88,41 +234,64 @@ func (s *Server) scan(w http.ResponseWriter, r *http.Request) {
 		respond(w, nil, err)
 		return
 	}
-	if _, busy := s.scans.LoadOrStore(id, true); busy {
+	isSync := r.URL.Query().Get("sync") == "true"
+	parent := s.baseCtx
+	if isSync {
+		parent = r.Context()
+	}
+	job, scanCtx, finish, err := s.jobs.Start(parent, "scan", id)
+	if errors.Is(err, ErrJobConflict) {
 		writeError(w, 409, "scan already running")
 		return
 	}
-	run := func(ctx context.Context) error {
-		defer s.scans.Delete(id)
-		err := s.scanner.Scan(ctx, scanner.ScanOptions{SourceID: id, Thumbnails: true}, func(p scanner.ScanProgress) { s.hub.Publish("scan_progress", p) })
+	if err != nil {
+		respond(w, nil, err)
+		return
+	}
+	s.hub.Publish("job_started", job)
+	slog.Info("scan started", "job_id", job.ID, "source_id", id, "sync", isSync)
+
+	run := func() error {
+		var last scanner.ScanProgress
+		err := s.scanner.Scan(scanCtx, scanner.ScanOptions{SourceID: id, Thumbnails: true}, func(p scanner.ScanProgress) {
+			last = p
+			s.hub.Publish("scan_progress", p)
+		})
 		if err == nil {
-			_, err = s.growth.CaptureSnapshot(ctx, id, time.Now())
+			_, err = s.growth.CaptureSnapshot(scanCtx, id, time.Now())
 		}
 		result := object{"source_id": id, "success": err == nil}
+		msg := fmt.Sprintf("%d visited, %d indexed, %d skipped, %d deleted", last.FilesVisited, last.FilesIndexed, last.FilesSkipped, last.FilesDeleted)
 		if err != nil {
 			result["error"] = err.Error()
 		}
-		s.alert(ctx, "scan_complete", result)
+		done := finish(result, msg, err)
+		s.hub.Publish("job_complete", done)
+		switch done.Status {
+		case JobStatusCompleted:
+			slog.Info("scan completed", "job_id", done.ID, "source_id", id, "duration_ms", done.DurationMS, "message", msg)
+		case JobStatusCancelled:
+			slog.Warn("scan cancelled", "job_id", done.ID, "source_id", id, "duration_ms", done.DurationMS)
+		default:
+			slog.Error("scan failed", "job_id", done.ID, "source_id", id, "duration_ms", done.DurationMS, "err", err)
+		}
+		s.alert(s.baseCtx, "scan_complete", result)
 		return err
 	}
-	if r.URL.Query().Get("sync") == "true" {
-		err := run(r.Context())
+	if isSync {
+		err := run()
 		respond(w, object{"source_id": id, "status": "complete"}, err)
 		return
 	}
-	go run(context.WithoutCancel(r.Context()))
-	writeJSON(w, 202, object{"source_id": id, "status": "accepted"})
+	go func() { _ = run() }()
+	writeJSON(w, 202, object{"source_id": id, "status": "accepted", "job_id": job.ID})
 }
 func (s *Server) operation(r *http.Request, path string) (any, error) {
 	ctx := r.Context()
 	q := r.URL.Query()
-	var source int64
-	if q.Has("source_id") {
-		n, err := strconv.ParseInt(q.Get("source_id"), 10, 64)
-		if err != nil || n < 1 {
-			return nil, badInput("invalid source_id")
-		}
-		source = n
+	source, err := parseOptionalSourceID(r)
+	if err != nil {
+		return nil, err
 	}
 	switch path {
 	case "/files/{id}":
@@ -132,27 +301,53 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		}
 		return s.store.GetFileByID(ctx, id)
 	case "/search":
-		limit := 50
+		opts := db.SearchOptions{
+			Query:    q.Get("q"),
+			Scope:    strings.ToLower(strings.TrimSpace(q.Get("scope"))),
+			SourceID: source,
+			Ext:      q.Get("ext"),
+			Mime:     q.Get("mime"),
+			Limit:    50,
+		}
+		if opts.Scope != "" && opts.Scope != "all" && opts.Scope != "name" {
+			return nil, badInput("invalid scope")
+		}
 		if q.Has("limit") {
 			n, err := strconv.Atoi(q.Get("limit"))
 			if err != nil || n < 1 {
 				return nil, badInput("invalid limit")
 			}
-			limit = n
+			opts.Limit = n
 		}
-		if strings.TrimSpace(q.Get("q")) == "" {
-			return nil, badInput("query required")
+		if q.Has("offset") && strings.TrimSpace(q.Get("offset")) != "" {
+			n, err := strconv.Atoi(q.Get("offset"))
+			if err != nil || n < 0 {
+				return nil, badInput("invalid offset")
+			}
+			opts.Offset = n
 		}
-		rows, err := s.store.SearchFiles(ctx, q.Get("q"), limit)
+		if q.Has("min_size") && strings.TrimSpace(q.Get("min_size")) != "" {
+			n, err := strconv.ParseInt(q.Get("min_size"), 10, 64)
+			if err != nil || n < 0 {
+				return nil, badInput("invalid min_size")
+			}
+			opts.MinSize = &n
+		}
+		if q.Has("max_size") && strings.TrimSpace(q.Get("max_size")) != "" {
+			n, err := strconv.ParseInt(q.Get("max_size"), 10, 64)
+			if err != nil || n < 0 {
+				return nil, badInput("invalid max_size")
+			}
+			opts.MaxSize = &n
+		}
+		if strings.TrimSpace(opts.Query) == "" && !opts.HasFilters() {
+			return nil, badInput("query or filter required")
+		}
+		rows, err := s.store.SearchFilesWithOptions(ctx, opts)
 		return object{"files": rows}, err
-	case "/dedup/exact/run":
-		return s.exact.Run(ctx, source)
 	case "/dedup/exact":
 		groups, details, err := s.exact.ListExactGroups(ctx, source)
 		return object{"groups": groups, "details": details}, err
-	case "/dedup/folders/run":
-		n, err := s.folders.BuildMerkleTrees(ctx, source)
-		return object{"directories": n}, err
 	case "/dedup/folders":
 		overlap := 0.95
 		if q.Has("min_overlap") {
@@ -168,9 +363,6 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		}
 		subset, err := s.folders.FindSubsetFolderClones(ctx, overlap)
 		return object{"exact_clones": exact, "subset_clones": subset}, err
-	case "/media/similar/run":
-		n, k, err := s.media.IndexMediaHashes(ctx, source)
-		return object{"indexed": n, "skipped": k}, err
 	case "/media/similar":
 		kind := q.Get("type")
 		if kind == "" {
@@ -200,15 +392,6 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 		}
 		files, err := s.referencedFiles(ctx, ids)
 		return object{"clusters": groups, "files": files}, err
-	case "/integrity/scrub":
-		report, err := s.scrubber.Scrub(ctx, source)
-		for _, ev := range report.Events {
-			s.alert(ctx, "bitrot_detected", ev)
-		}
-		if err == nil {
-			s.alert(ctx, "scrub_complete", report)
-		}
-		return report, err
 	case "/integrity/bitrot":
 		rows, err := s.scrubber.ListEvents(ctx, q.Get("status"))
 		if err != nil {
@@ -233,9 +416,6 @@ func (s *Server) operation(r *http.Request, path string) (any, error) {
 			s.alert(ctx, "bitrot_healed", v)
 		}
 		return v, err
-	case "/integrity/inspect":
-		rows, err := s.inspector.InspectSource(ctx, source)
-		return object{"issues": rows}, err
 	case "/integrity/issues":
 		rows, err := s.inspector.ListIssues(ctx, source)
 		return object{"issues": rows}, err

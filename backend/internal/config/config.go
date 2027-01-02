@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config holds runtime settings loaded from environment variables.
@@ -15,6 +16,7 @@ type Config struct {
 	MountRoot       string
 	CORSOrigin      string
 	ScanConcurrency int
+	ExcludeDirs     []string
 }
 
 // Load reads configuration from environment variables with homelab-ready defaults.
@@ -28,7 +30,25 @@ func Load() Config {
 		MountRoot:       envOrDefault("TAOG_MOUNT_ROOT", "/mnt"),
 		CORSOrigin:      envOrDefault("TAOG_CORS_ORIGIN", "*"),
 		ScanConcurrency: envIntOrDefault("TAOG_SCAN_CONCURRENCY", 4),
+		ExcludeDirs:     envCSV("TAOG_EXCLUDE_DIRS"),
 	}
+}
+
+func envCSV(key string) []string {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	if strings.EqualFold(raw, "none") {
+		return []string{"none"}
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func envOrDefault(key, fallback string) string {

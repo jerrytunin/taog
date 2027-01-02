@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -23,7 +24,7 @@ func NewEventHub() *EventHub { return &EventHub{subscribers: make(map[chan SSEEv
 func (h *EventHub) Subscribe() chan SSEEvent {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ch := make(chan SSEEvent, 32)
+	ch := make(chan SSEEvent, 256)
 	h.subscribers[ch] = struct{}{}
 	return ch
 }
@@ -69,8 +70,13 @@ func notifyWebhook(ctx context.Context, webhookURL, event string, payload any) {
 		req.Header.Set("Title", "Taog "+event)
 		req.Header.Set("Tags", "taog")
 		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			resp.Body.Close()
+		if err != nil {
+			slog.Warn("webhook delivery failed", "event", event, "err", err)
+			return
+		}
+		resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			slog.Warn("webhook returned non-2xx", "event", event, "status", resp.StatusCode)
 		}
 	}()
 }

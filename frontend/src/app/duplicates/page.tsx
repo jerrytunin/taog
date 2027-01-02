@@ -2,14 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  cancelJob,
   fetchExactDedup,
   fetchSources,
   formatBytes,
-  runExactDedup,
-  runFolderDedup,
+  startEngineJob,
   type ExactGroup,
   type ExactReport,
   type FileRecord,
+  type JobRecord,
   type SourceItem,
 } from "@/lib/api";
 import { useTaogEvents } from "@/lib/sse";
@@ -66,12 +67,43 @@ export default function DuplicatesPage() {
 
   const reload = useCallback(() => setReloadKey((key) => key + 1), []);
 
-  useTaogEvents({
+  const { activeJobs } = useTaogEvents({
     maxEntries: 0,
     onEvent: (entry) => {
       if (entry.event === "remediation_complete") reload();
+      if (entry.event === "job_complete" && entry.payload && typeof entry.payload === "object" && "kind" in entry.payload) {
+        const job = entry.payload as JobRecord;
+        if (job.kind === "dedup_exact") {
+          setBusy((prev) => (prev === "exact" ? null : prev));
+          if (job.status === "completed") {
+            const rep = job.result as ExactReport | undefined;
+            if (rep && Array.isArray(rep.groups)) {
+              setTelemetry(rep);
+              setGroups(rep.groups);
+            } else {
+              reload();
+            }
+            setSubTab("exact");
+            setFeedback({ type: "ok", text: `Exact scan complete${job.message ? `: ${job.message}` : "."}` });
+          } else {
+            setFeedback({ type: "err", text: job.status === "cancelled" ? "Exact BLAKE3 scan cancelled." : (job.error || "Exact BLAKE3 scan failed") });
+          }
+        } else if (job.kind === "dedup_folders") {
+          setBusy((prev) => (prev === "folders" ? null : prev));
+          if (job.status === "completed") {
+            setFolderReloadKey((key) => key + 1);
+            setSubTab("folders");
+            setFeedback({ type: "ok", text: `Merkle folder build complete${job.message ? `: ${job.message}` : "."}` });
+          } else {
+            setFeedback({ type: "err", text: job.status === "cancelled" ? "Merkle folder build cancelled." : (job.error || "Merkle folder build failed") });
+          }
+        }
+      }
     },
   });
+
+  const runningExact = Object.values(activeJobs).find((j) => j.kind === "dedup_exact");
+  const runningFolders = Object.values(activeJobs).find((j) => j.kind === "dedup_folders");
 
   useEffect(() => {
     fetchSources()
@@ -173,19 +205,11 @@ export default function DuplicatesPage() {
     setBusy("exact");
     setFeedback(null);
     try {
-      const report = await runExactDedup(sourceId);
-      setTelemetry(report);
-      setGroups(report.groups);
-      setError(null);
-      setSubTab("exact");
-      setFeedback({
-        type: "ok",
-        text: `Exact scan complete: ${report.groups.length.toLocaleString()} groups, ${formatBytes(report.total_wasted_bytes)} reclaimable.`,
-      });
+      await startEngineJob("/dedup/exact/run", sourceId);
+      setFeedback({ type: "ok", text: "Exact BLAKE3 scan started in background — progress updates live over SSE." });
     } catch (cause) {
-      setFeedback({ type: "err", text: cause instanceof Error ? cause.message : "Exact BLAKE3 scan failed" });
-    } finally {
       setBusy(null);
+      setFeedback({ type: "err", text: cause instanceof Error ? cause.message : "Exact BLAKE3 scan failed" });
     }
   }
 
@@ -193,14 +217,11 @@ export default function DuplicatesPage() {
     setBusy("folders");
     setFeedback(null);
     try {
-      const { directories } = await runFolderDedup(sourceId);
-      setFolderReloadKey((key) => key + 1);
-      setSubTab("folders");
-      setFeedback({ type: "ok", text: `Built Merkle trees for ${directories.toLocaleString()} directories.` });
+      await startEngineJob("/dedup/folders/run", sourceId);
+      setFeedback({ type: "ok", text: "Merkle folder build started in background — progress updates live over SSE." });
     } catch (cause) {
-      setFeedback({ type: "err", text: cause instanceof Error ? cause.message : "Merkle folder build failed" });
-    } finally {
       setBusy(null);
+      setFeedback({ type: "err", text: cause instanceof Error ? cause.message : "Merkle folder build failed" });
     }
   }
 
@@ -240,22 +261,42 @@ export default function DuplicatesPage() {
             ))}
           </select>
         </label>
-        <button
-          type="button"
-          onClick={() => void handleExactScan()}
-          disabled={busy !== null}
-          className={`${controlButton} border-[#f59e0b]/60 text-[#f59e0b]`}
-        >
-          {busy === "exact" ? "Scanning…" : "Run Exact BLAKE3 Scan"}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleFolderBuild()}
-          disabled={busy !== null}
-          className={`${controlButton} border-[#06b6d4]/60 text-[#06b6d4]`}
-        >
-          {busy === "folders" ? "Building…" : "Build Merkle Folder Trees"}
-        </button>
+        {runningExact ? (
+          <button
+            type="button"
+            onClick={() => void cancelJob(runningExact.id).catch(() => {})}
+            className={`${controlButton} border-[#ef4444]/60 text-[#ef4444]`}
+          >
+            Cancel Exact Scan
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleExactScan()}
+            disabled={busy !== null || !!runningFolders}
+            className={`${controlButton} border-[#f59e0b]/60 text-[#f59e0b]`}
+          >
+            {busy === "exact" ? "Starting…" : "Run Exact BLAKE3 Scan"}
+          </button>
+        )}
+        {runningFolders ? (
+          <button
+            type="button"
+            onClick={() => void cancelJob(runningFolders.id).catch(() => {})}
+            className={`${controlButton} border-[#ef4444]/60 text-[#ef4444]`}
+          >
+            Cancel Merkle Build
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleFolderBuild()}
+            disabled={busy !== null || !!runningExact}
+            className={`${controlButton} border-[#06b6d4]/60 text-[#06b6d4]`}
+          >
+            {busy === "folders" ? "Starting…" : "Build Merkle Folder Trees"}
+          </button>
+        )}
         <div className="min-w-0 flex-1 text-right text-sm" aria-live="polite">
           {feedback && (
             <span role={feedback.type === "err" ? "alert" : "status"} className={feedback.type === "ok" ? "text-[#10b981]" : "text-[#ef4444]"}>

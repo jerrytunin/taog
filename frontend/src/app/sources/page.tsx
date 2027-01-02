@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { ProtectedPathsPanel } from "@/components/sources/ProtectedPathsPanel";
 import { TagsPanel } from "@/components/sources/TagsPanel";
 import {
+  cancelScan,
   createSource,
   fetchSources,
   formatBytes,
@@ -70,10 +71,13 @@ export default function SourcesPage() {
 
   const onEvent = useCallback((entry: TaogEventEntry) => {
     if (entry.event !== "scan_complete") return;
-    const payload = entry.payload as { source_id?: unknown } | null;
+    const payload = entry.payload as { source_id?: unknown; success?: unknown; error?: unknown } | null;
     if (payload && typeof payload.source_id === "number") {
       const id = payload.source_id;
       setScanRequests((previous) => {
+        if (payload.success === false && typeof payload.error === "string") {
+          return { ...previous, [id]: { state: "error", message: payload.error } };
+        }
         if (!(id in previous)) return previous;
         const next = { ...previous };
         delete next[id];
@@ -83,6 +87,15 @@ export default function SourcesPage() {
     void loadSources();
   }, [loadSources]);
   const { status, activeScans } = useTaogEvents({ onEvent, maxEntries: 0 });
+
+  async function stopScan(src: SourceItem) {
+    try {
+      await cancelScan(src.id);
+      setFeedback({ type: "ok", text: `Requested cancellation for "${src.name}".` });
+    } catch (err) {
+      setFeedback({ type: "err", text: err instanceof Error ? err.message : "Failed to cancel scan" });
+    }
+  }
 
   async function startScan(src: SourceItem) {
     if (activeScans[src.id] || scanRequests[src.id]?.state === "pending") return;
@@ -248,10 +261,17 @@ export default function SourcesPage() {
                           </td>
                           <td className="px-4 py-2.5">
                             <div className="flex justify-end gap-1.5">
-                              <button type="button" onClick={() => void startScan(src)} disabled={busy}
-                                className={`${rowButton} border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10`}>
-                                {scan ? "Scanning…" : scanRequest?.state === "pending" ? "Starting…" : "Scan Now"}
-                              </button>
+                              {scan ? (
+                                <button type="button" onClick={() => void stopScan(src)}
+                                  className={`${rowButton} border-[#ef4444]/60 text-[#ef4444] hover:bg-[#ef4444]/10`}>
+                                  Cancel
+                                </button>
+                              ) : (
+                                <button type="button" onClick={() => void startScan(src)} disabled={busy}
+                                  className={`${rowButton} border-[#f59e0b]/60 text-[#f59e0b] hover:bg-[#f59e0b]/10`}>
+                                  {scanRequest?.state === "pending" ? "Starting…" : "Scan Now"}
+                                </button>
+                              )}
                               <button type="button" onClick={() => void loadSources()}
                                 className={`${rowButton} border-[#242927] text-[#8b948f] hover:border-[#8b948f] hover:text-[#f3f2ed]`}>
                                 Refresh

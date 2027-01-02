@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -47,6 +48,7 @@ func remediationResponse(w http.ResponseWriter, status int, value any, err error
 	case errors.Is(err, db.ErrFileNotFound), errors.Is(err, db.ErrTagNotFound), errors.Is(err, db.ErrProtectedPathNotFound), errors.Is(err, db.ErrBitRotEventNotFound):
 		writeError(w, 404, "requested resource not found")
 	default:
+		slog.Error("remediation operation failed", "err", err)
 		writeError(w, 500, "operation failed")
 	}
 }

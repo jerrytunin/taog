@@ -1,8 +1,8 @@
 ﻿"use client";
 
 import { useEffect, useState } from "react";
-import { executeRemediation, fetchBitRot, fetchIssues, fetchSources, formatDate, healBitRot,
-  runInspect, runScrub, type BitRotListResponse, type HealthIssue, type SourceItem } from "@/lib/api";
+import { cancelJob, executeRemediation, fetchBitRot, fetchIssues, fetchSources, formatDate, healBitRot,
+  startEngineJob, type BitRotListResponse, type HealthIssue, type JobRecord, type SourceItem } from "@/lib/api";
 import { useTaogEvents } from "@/lib/sse";
 
 const panel = "space-y-4 rounded-md border border-[#242927] bg-[#131615] p-5";
@@ -30,9 +30,31 @@ export default function IntegrityPage() {
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState("");
-  useTaogEvents({ maxEntries: 0, onEvent: e => {
+  const { activeJobs } = useTaogEvents({ maxEntries: 0, onEvent: e => {
     if (["bitrot_detected", "bitrot_healed", "scrub_complete"].includes(e.event)) refreshEvents(v => v + 1);
+    if (e.event === "job_complete" && e.payload && typeof e.payload === "object" && "kind" in e.payload) {
+      const job = e.payload as JobRecord;
+      if (job.kind === "integrity_scrub") {
+        setBusy(prev => (prev === "scrub" ? "" : prev));
+        if (job.status === "completed") {
+          setNotice(`Bit-rot scrub complete${job.message ? `: ${job.message}` : "."}`);
+          refreshEvents(v => v + 1);
+        } else {
+          setActionError(job.status === "cancelled" ? "Bit-rot scrub cancelled." : (job.error || "Bit-rot scrub failed"));
+        }
+      } else if (job.kind === "integrity_inspect") {
+        setBusy(prev => (prev === "inspect" ? "" : prev));
+        if (job.status === "completed") {
+          setNotice(`Inspection complete${job.message ? `: ${job.message}` : "."}`);
+          refreshIssues(v => v + 1);
+        } else {
+          setActionError(job.status === "cancelled" ? "Inspection cancelled." : (job.error || "Inspection failed"));
+        }
+      }
+    }
   } });
+  const runningScrub = Object.values(activeJobs).find(j => j.kind === "integrity_scrub");
+  const runningInspect = Object.values(activeJobs).find(j => j.kind === "integrity_inspect");
   useEffect(() => { fetchSources().then(r => setSources(r.sources)).catch(e => setSourceError(String(e))); }, []);
   useEffect(() => {
     let active = true;
@@ -53,19 +75,19 @@ export default function IntegrityPage() {
     setBusy(key); setNotice(""); setActionError("");
     try { setNotice(await perform()); } catch (e) { setActionError(String(e)); } finally { setBusy(""); }
   }
-  function scrub() {
-    return act("scrub", async () => {
-      const r = await runScrub(source);
-      refreshEvents(v => v + 1);
-      return `Checked ${r.files_checked} · Healthy ${r.files_healthy} · Skipped (changed) ${r.files_skipped_changed} · Missing ${r.files_missing} · Unreadable ${r.files_unreadable} · Bit-rot detected ${r.bit_rot_detected}`;
-    });
+  async function scrub() {
+    setBusy("scrub"); setNotice(""); setActionError("");
+    try {
+      await startEngineJob("/integrity/scrub", source);
+      setNotice("Bit-rot scrub started in background — updates live over SSE.");
+    } catch (e) { setBusy(""); setActionError(String(e)); }
   }
-  function inspect() {
-    return act("inspect", async () => {
-      const r = await runInspect(source);
-      refreshIssues(v => v + 1);
-      return `Inspection complete · ${r.issues.length} issues`;
-    });
+  async function inspect() {
+    setBusy("inspect"); setNotice(""); setActionError("");
+    try {
+      await startEngineJob("/integrity/inspect", source);
+      setNotice("File health inspection started in background — updates live over SSE.");
+    } catch (e) { setBusy(""); setActionError(String(e)); }
   }
   function heal(id: number) {
     return act(`heal-${id}`, async () => {
@@ -91,8 +113,16 @@ export default function IntegrityPage() {
         <select aria-label="Source" className={button} disabled={!!busy} value={source ?? ""} onChange={e => {
           setSource(Number(e.target.value) || undefined); setNotice(""); setActionError("");
         }}><option value="">All Sources</option>{sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
-        <button className={button} disabled={!!busy} onClick={scrub}>{busy === "scrub" ? "Scrubbing…" : "Run Bit-Rot Scrub"}</button>
-        <button className={button} disabled={!!busy} onClick={inspect}>{busy === "inspect" ? "Inspecting…" : "Inspect File Health"}</button>
+        {runningScrub ? (
+          <button className={`${button} border-[#ef4444]/60 text-[#ef4444]`} onClick={() => void cancelJob(runningScrub.id).catch(() => {})}>Cancel Scrub</button>
+        ) : (
+          <button className={button} disabled={!!busy || !!runningInspect} onClick={() => void scrub()}>{busy === "scrub" ? "Starting…" : "Run Bit-Rot Scrub"}</button>
+        )}
+        {runningInspect ? (
+          <button className={`${button} border-[#ef4444]/60 text-[#ef4444]`} onClick={() => void cancelJob(runningInspect.id).catch(() => {})}>Cancel Inspection</button>
+        ) : (
+          <button className={button} disabled={!!busy || !!runningScrub} onClick={() => void inspect()}>{busy === "inspect" ? "Starting…" : "Inspect File Health"}</button>
+        )}
       </div>
       {sourceError && <p role="alert">{sourceError}</p>}
       {notice && <p role="status" className="break-all border-l-2 border-[#10b981] pl-3 text-sm">{notice}</p>}

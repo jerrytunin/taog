@@ -2,10 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { fetchHealth, formatBytes, type HealthResponse } from "@/lib/api";
-
-import { useTaogEvents } from "@/lib/sse";
+import { useEffect, useMemo, useState } from "react";
+import {
+  cancelJob,
+  cancelScan,
+  fetchHealth,
+  fetchSources,
+  formatBytes,
+  jobKindLabel,
+  type HealthResponse,
+  type SourceItem,
+} from "@/lib/api";
+import { TaogEventsProvider, useTaogEvents } from "@/lib/sse";
 
 const NAV_TABS = [
   { href: "/", label: "Search", code: "01" },
@@ -46,12 +54,19 @@ function TaogHornMark() {
   );
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
-  const { status, activeScans } = useTaogEvents({ maxEntries: 0 });
+function AppShellInner({ children }: { children: React.ReactNode }) {
+  const { status, activeScans, activeJobs } = useTaogEvents({ maxEntries: 0 });
   const scans = Object.values(activeScans);
+  const engineJobs = Object.values(activeJobs).filter((j) => j.kind !== "scan");
   const pathname = usePathname();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [offline, setOffline] = useState(false);
+  const [sources, setSources] = useState<SourceItem[]>([]);
+
+  const sourceNames = useMemo(
+    () => new Map(sources.map((s) => [s.id, s.name])),
+    [sources],
+  );
 
   useEffect(() => {
     let active = true;
@@ -68,6 +83,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         });
     };
     load();
+    fetchSources()
+      .then((res) => { if (active) setSources(res.sources); })
+      .catch(() => {});
     const timer = setInterval(load, 15000);
     return () => {
       active = false;
@@ -143,6 +161,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Link
                   key={tab.href}
                   href={tab.href}
+                  aria-current={isActive ? "page" : undefined}
                   className={`flex items-center gap-2 px-3.5 py-2.5 text-xs font-mono uppercase tracking-wider border-b-2 transition-colors whitespace-nowrap ${
                     isActive
                       ? "border-[#f59e0b] text-[#f3f2ed] bg-[#131615]"
@@ -158,16 +177,39 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             })}
           </div>
         </nav>
-        {scans.length > 0 && (
-          <section aria-label="Active scan telemetry" className="border-t border-[#242927]">
-            <div className="mx-auto max-w-7xl px-4 py-2 sm:px-6">
-              {scans.map(scan => (
-                <div key={scan.source_id} className="flex flex-wrap items-center gap-x-4 font-mono text-xs tabular-nums">
-                  <span className="text-[#f59e0b]">Scanning source {scan.source_id}</span>
-                  <span>{scan.files_visited} visited</span>
-                  <span>{scan.files_indexed} indexed</span>
-                  <span>{formatBytes(scan.bytes_visited)} visited</span>
-                  <span className="min-w-0 truncate text-[#8b948f]" title={scan.current_path}>{scan.current_path}</span>
+        {(scans.length > 0 || engineJobs.length > 0) && (
+          <section aria-label="Active background jobs" className="border-t border-[#242927] bg-[#0b0d0c]/80">
+            <div className="mx-auto max-w-7xl space-y-1.5 px-4 py-2 sm:px-6">
+              {scans.map((scan) => (
+                <div key={`scan-${scan.source_id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs tabular-nums">
+                  <span className="text-[#f59e0b]">Scanning {sourceNames.get(scan.source_id) ?? `source ${scan.source_id}`}</span>
+                  <span>{scan.files_visited.toLocaleString()} visited</span>
+                  <span className="text-[#10b981]">{scan.files_indexed.toLocaleString()} indexed</span>
+                  <span className="text-[#06b6d4]">{formatBytes(scan.bytes_visited)}</span>
+                  <span className="min-w-0 flex-1 truncate text-[#8b948f]" title={scan.current_path}>{scan.current_path}</span>
+                  <button
+                    type="button"
+                    onClick={() => void cancelScan(scan.source_id).catch(() => {})}
+                    className="cursor-pointer rounded border border-[#ef4444]/50 px-2 py-0.5 text-[11px] text-[#ef4444] hover:bg-[#ef4444]/10"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ))}
+              {engineJobs.map((job) => (
+                <div key={`job-${job.id}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs">
+                  <span className="text-[#06b6d4]">{jobKindLabel(job.kind)}</span>
+                  <span className="text-[#8b948f]">
+                    {job.source_id > 0 ? (sourceNames.get(job.source_id) ?? `source ${job.source_id}`) : "all sources"}
+                  </span>
+                  <span className="text-[#f59e0b]">running…</span>
+                  <button
+                    type="button"
+                    onClick={() => void cancelJob(job.id).catch(() => {})}
+                    className="ml-auto cursor-pointer rounded border border-[#ef4444]/50 px-2 py-0.5 text-[11px] text-[#ef4444] hover:bg-[#ef4444]/10"
+                  >
+                    Cancel
+                  </button>
                 </div>
               ))}
             </div>
@@ -186,5 +228,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </footer>
     </div>
+  );
+}
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <TaogEventsProvider>
+      <AppShellInner>{children}</AppShellInner>
+    </TaogEventsProvider>
   );
 }

@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { RemediationModal } from "@/components/RemediationModal";
-import { fetchMediaSimilar, fetchSources, formatBytes, runMediaSimilar, thumbUrl,
-  type FileRecord, type MediaSimilarResponse, type PerceptualCluster, type SourceItem } from "@/lib/api";
+import { cancelJob, fetchMediaSimilar, fetchSources, formatBytes, startEngineJob, thumbUrl,
+  type FileRecord, type JobRecord, type MediaSimilarResponse, type PerceptualCluster, type SourceItem } from "@/lib/api";
+import { useTaogEvents } from "@/lib/sse";
 
 const button = "rounded border border-[#242927] bg-[#131615] px-3 py-2 text-sm hover:border-[#8b948f] disabled:opacity-40 aria-pressed:border-[#f59e0b] aria-pressed:text-[#f59e0b]";
 const panel = "space-y-4 rounded-md border border-[#242927] bg-[#131615] p-5";
@@ -82,12 +83,29 @@ export default function MediaPage() {
       .catch(e => { if (active) setError(String(e)); });
     return () => { active = false; };
   }, [type, distance, source, revision]);
+  const { activeJobs } = useTaogEvents({
+    maxEntries: 0,
+    onEvent: (entry) => {
+      if (entry.event !== "job_complete" || !entry.payload || typeof entry.payload !== "object" || !("kind" in entry.payload)) return;
+      const job = entry.payload as JobRecord;
+      if (job.kind !== "media_similar") return;
+      setBusy(false);
+      if (job.status === "completed") {
+        setNotice(`Media hash indexing complete${job.message ? `: ${job.message}` : "."}`);
+        refresh(v => v + 1);
+      } else {
+        setError(job.status === "cancelled" ? "Media hash indexing cancelled." : (job.error || "Media hash indexing failed"));
+      }
+    },
+  });
+  const runningMedia = Object.values(activeJobs).find((j) => j.kind === "media_similar");
+
   async function index() {
-    setBusy(true); setNotice("");
+    setBusy(true); setNotice(""); setError("");
     try {
-      const r = await runMediaSimilar(source);
-      setNotice(`Indexed ${r.indexed} · Skipped ${r.skipped}`); refresh(v => v + 1);
-    } catch (e) { setNotice(String(e)); } finally { setBusy(false); }
+      await startEngineJob("/media/similar/run", source);
+      setNotice("Media hash indexing started in background — updates live over SSE.");
+    } catch (e) { setBusy(false); setError(String(e)); }
   }
   return <div className="space-y-5 text-[#f3f2ed]">
     <section className={panel}><h1 className="text-2xl font-semibold">Perceptual Media Studio</h1>
@@ -97,7 +115,11 @@ export default function MediaPage() {
           <option value="">All Sources</option>{sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
         {type !== "audio" && <label className="grid text-xs">Hamming distance · {distance}
           <input type="range" className="accent-[#f59e0b]" min="0" max="16" value={distance} onChange={e => setDistance(Number(e.target.value))} /></label>}
-        <button className={button} disabled={busy} onClick={index}>{busy ? "Indexing…" : "Index Media Hashes"}</button>
+        {runningMedia ? (
+          <button className={`${button} border-[#ef4444]/60 text-[#ef4444]`} onClick={() => void cancelJob(runningMedia.id).catch(() => {})}>Cancel Indexing</button>
+        ) : (
+          <button className={button} disabled={busy} onClick={index}>{busy ? "Starting…" : "Index Media Hashes"}</button>
+        )}
       </div>{notice && <p role="status">{notice}</p>}
     </section>
     {error ? <p role="alert" className="text-[#ef4444]">{error}</p> : !data ? <p role="status">Loading clusters…</p> :

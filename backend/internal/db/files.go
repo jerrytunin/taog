@@ -198,7 +198,7 @@ func (s *Store) UpsertFilesBatch(ctx context.Context, records []FileRecord) erro
 // DeleteMissingFiles removes rows of the source whose rel_path is absent from seen.
 // Deletion fires the files_ad trigger so the FTS5 index stays consistent.
 func (s *Store) DeleteMissingFiles(ctx context.Context, sourceID int64, seen map[string]struct{}) (int64, error) {
-	rows, err := s.sql.QueryContext(ctx, `SELECT id, rel_path FROM files WHERE source_id = ?`, sourceID)
+	rows, err := s.ro.QueryContext(ctx, `SELECT id, rel_path FROM files WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return 0, err
 	}
@@ -223,6 +223,25 @@ func (s *Store) DeleteMissingFiles(ctx context.Context, sourceID int64, seen map
 		return 0, nil
 	}
 
+	var deleted int64
+	for start := 0; start < len(missing); start += deleteBatchSize {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		end := start + deleteBatchSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		n, err := s.deleteFileBatch(ctx, sourceID, missing[start:end])
+		deleted += n
+		if err != nil {
+			return deleted, err
+		}
+	}
+	return deleted, nil
+}
+
+func (s *Store) deleteFileBatch(ctx context.Context, sourceID int64, ids []int64) (int64, error) {
 	tx, err := s.sql.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -236,22 +255,13 @@ func (s *Store) DeleteMissingFiles(ctx context.Context, sourceID int64, seen map
 	defer stmt.Close()
 
 	var deleted int64
-	for start := 0; start < len(missing); start += deleteBatchSize {
-		if err := ctx.Err(); err != nil {
+	for _, id := range ids {
+		res, err := stmt.ExecContext(ctx, id, sourceID)
+		if err != nil {
 			return 0, err
 		}
-		end := start + deleteBatchSize
-		if end > len(missing) {
-			end = len(missing)
-		}
-		for _, id := range missing[start:end] {
-			res, err := stmt.ExecContext(ctx, id, sourceID)
-			if err != nil {
-				return 0, err
-			}
-			n, _ := res.RowsAffected()
-			deleted += n
-		}
+		n, _ := res.RowsAffected()
+		deleted += n
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -259,43 +269,115 @@ func (s *Store) DeleteMissingFiles(ctx context.Context, sourceID int64, seen map
 	return deleted, nil
 }
 
-// SearchFiles runs a parameterized FTS5 MATCH ranked by bm25. If the raw query is not
-// valid FTS5 syntax it retries once as a quoted phrase.
+// SearchOptions configures full-text and metadata-filtered file search.
+type SearchOptions struct {
+	Query    string
+	Scope    string // "" / "all" or "name" (filename + rel_path only)
+	SourceID int64
+	Ext      string
+	Mime     string // MIME prefix ("image/"), category ("image","video","audio","text","document","archive","code"), or exact MIME
+	MinSize  *int64
+	MaxSize  *int64
+	Limit    int
+	Offset   int
+}
+
+// HasFilters reports whether any non-query metadata filter is set.
+func (o SearchOptions) HasFilters() bool {
+	return o.SourceID > 0 ||
+		strings.TrimSpace(o.Ext) != "" ||
+		strings.TrimSpace(o.Mime) != "" ||
+		o.MinSize != nil ||
+		o.MaxSize != nil
+}
+
+// SearchFiles runs a parameterized FTS5 MATCH ranked by weighted bm25 with compact snippets.
 func (s *Store) SearchFiles(ctx context.Context, query string, limit int) ([]FileRecord, error) {
-	query = strings.TrimSpace(query)
-	if query == "" {
+	return s.SearchFilesWithOptions(ctx, SearchOptions{Query: query, Limit: limit})
+}
+
+// SearchFilesWithOptions runs weighted FTS5 search (or metadata-only browse when Query is empty)
+// returning compact 36-token snippets instead of full extracted_text blobs.
+func (s *Store) SearchFilesWithOptions(ctx context.Context, opts SearchOptions) ([]FileRecord, error) {
+	opts.Query = strings.TrimSpace(opts.Query)
+	opts.Scope = strings.ToLower(strings.TrimSpace(opts.Scope))
+	opts.Ext = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(opts.Ext), "."))
+	opts.Mime = strings.ToLower(strings.TrimSpace(opts.Mime))
+	if opts.Limit <= 0 {
+		opts.Limit = defaultSearchSize
+	}
+	if opts.Limit > maxSearchSize {
+		opts.Limit = maxSearchSize
+	}
+	if opts.Offset < 0 {
+		opts.Offset = 0
+	}
+	if opts.Query == "" && !opts.HasFilters() {
 		return []FileRecord{}, nil
 	}
-	if limit <= 0 {
-		limit = defaultSearchSize
-	}
-	if limit > maxSearchSize {
-		limit = maxSearchSize
+
+	filterSQL, filterArgs := buildSearchFilters(opts)
+	if opts.Query == "" {
+		return s.searchBrowse(ctx, filterSQL, filterArgs, opts.Limit, opts.Offset)
 	}
 
-	out, err := s.searchFTS(ctx, query, limit)
+	match := opts.Query
+	if opts.Scope == "name" {
+		match = "{filename rel_path} : (" + opts.Query + ")"
+	}
+	out, err := s.searchFTS(ctx, match, filterSQL, filterArgs, opts.Limit, opts.Offset)
 	if err != nil && ctx.Err() == nil {
-		quoted := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
-		out, err = s.searchFTS(ctx, quoted, limit)
+		quoted := `"` + strings.ReplaceAll(opts.Query, `"`, `""`) + `"`
+		if opts.Scope == "name" {
+			quoted = "{filename rel_path} : " + quoted
+		}
+		out, err = s.searchFTS(ctx, quoted, filterSQL, filterArgs, opts.Limit, opts.Offset)
 	}
 	return out, err
 }
 
-func (s *Store) searchFTS(ctx context.Context, match string, limit int) ([]FileRecord, error) {
-	rows, err := s.ro.QueryContext(ctx, `
-		SELECT f.id, f.source_id, f.rel_path, f.filename, f.ext, f.size_bytes, f.mtime_ns, f.device_id, f.inode,
-			f.magic_mime, f.ext_mismatch, f.is_corrupt, f.partial_hash, f.blake3_hash, f.phash,
-			f.thumb_path, f.extracted_text, f.updated_at
-		FROM files_fts
-		JOIN files f ON f.id = files_fts.rowid
-		WHERE files_fts MATCH ?
-		ORDER BY bm25(files_fts), f.id
-		LIMIT ?`, match, limit)
-	if err != nil {
-		return nil, err
+func buildSearchFilters(opts SearchOptions) (string, []any) {
+	var b strings.Builder
+	var args []any
+	if opts.SourceID > 0 {
+		b.WriteString(" AND f.source_id = ?")
+		args = append(args, opts.SourceID)
 	}
-	defer rows.Close()
+	if opts.Ext != "" {
+		b.WriteString(" AND f.ext = ?")
+		args = append(args, opts.Ext)
+	}
+	if opts.Mime != "" {
+		switch {
+		case strings.HasSuffix(opts.Mime, "/"):
+			b.WriteString(" AND f.magic_mime LIKE ?")
+			args = append(args, opts.Mime+"%")
+		case opts.Mime == "image", opts.Mime == "video", opts.Mime == "audio", opts.Mime == "text":
+			b.WriteString(" AND f.magic_mime LIKE ?")
+			args = append(args, opts.Mime+"/%")
+		case opts.Mime == "document":
+			b.WriteString(" AND (f.magic_mime = 'application/pdf' OR f.ext IN ('pdf','doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','rtf','txt','md','csv','epub'))")
+		case opts.Mime == "archive":
+			b.WriteString(" AND (f.magic_mime IN ('application/zip','application/x-7z-compressed','application/gzip','application/x-tar','application/x-rar-compressed','application/vnd.rar','application/x-xz','application/x-bzip2','application/zstd') OR f.ext IN ('zip','7z','rar','tar','gz','tgz','xz','txz','bz2','tbz2','zst'))")
+		case opts.Mime == "code":
+			b.WriteString(" AND (f.magic_mime LIKE 'text/%' OR f.ext IN ('go','py','js','ts','tsx','jsx','rs','c','cpp','h','hpp','cs','java','kt','rb','php','sh','bash','ps1','sql','json','yaml','yml','toml','xml','html','css','scss','md','ini','cfg','conf'))")
+		default:
+			b.WriteString(" AND f.magic_mime = ?")
+			args = append(args, opts.Mime)
+		}
+	}
+	if opts.MinSize != nil {
+		b.WriteString(" AND f.size_bytes >= ?")
+		args = append(args, *opts.MinSize)
+	}
+	if opts.MaxSize != nil {
+		b.WriteString(" AND f.size_bytes <= ?")
+		args = append(args, *opts.MaxSize)
+	}
+	return b.String(), args
+}
 
+func scanSearchRows(rows *sql.Rows) ([]FileRecord, error) {
 	out := make([]FileRecord, 0)
 	for rows.Next() {
 		var r FileRecord
@@ -315,4 +397,42 @@ func (s *Store) searchFTS(ctx context.Context, match string, limit int) ([]FileR
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) searchBrowse(ctx context.Context, filterSQL string, filterArgs []any, limit, offset int) ([]FileRecord, error) {
+	args := append(append([]any(nil), filterArgs...), limit, offset)
+	rows, err := s.ro.QueryContext(ctx, `
+		SELECT f.id, f.source_id, f.rel_path, f.filename, f.ext, f.size_bytes, f.mtime_ns, f.device_id, f.inode,
+			f.magic_mime, f.ext_mismatch, f.is_corrupt, f.partial_hash, f.blake3_hash, f.phash,
+			f.thumb_path, '' AS extracted_text, f.updated_at
+		FROM files f
+		WHERE 1 = 1`+filterSQL+`
+		ORDER BY f.size_bytes DESC, f.id ASC
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanSearchRows(rows)
+}
+
+func (s *Store) searchFTS(ctx context.Context, match, filterSQL string, filterArgs []any, limit, offset int) ([]FileRecord, error) {
+	args := make([]any, 0, len(filterArgs)+3)
+	args = append(args, match)
+	args = append(args, filterArgs...)
+	args = append(args, limit, offset)
+	rows, err := s.ro.QueryContext(ctx, `
+		SELECT f.id, f.source_id, f.rel_path, f.filename, f.ext, f.size_bytes, f.mtime_ns, f.device_id, f.inode,
+			f.magic_mime, f.ext_mismatch, f.is_corrupt, f.partial_hash, f.blake3_hash, f.phash,
+			f.thumb_path, snippet(files_fts, 2, '', '', '…', 36) AS extracted_text, f.updated_at
+		FROM files_fts
+		JOIN files f ON f.id = files_fts.rowid
+		WHERE files_fts MATCH ?`+filterSQL+`
+		ORDER BY bm25(files_fts, 20.0, 10.0, 1.0), f.id
+		LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanSearchRows(rows)
 }

@@ -276,3 +276,125 @@ func TestDeleteMissingFiles(t *testing.T) {
 		t.Fatalf("second delete: %d %v", n, err)
 	}
 }
+
+func TestSearchFilesWithOptions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store, src1 := newTestStore(t)
+	src2, err := store.CreateSource(ctx, CreateSourceInput{Name: "s2", Host: "h", RootPath: "/r2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var longText string
+	for i := 0; i < 600; i++ {
+		longText += "filler paragraph words for testing snippet truncation. "
+	}
+	longText += " alldata appears near the end of this huge document."
+
+	recs := []FileRecord{
+		{
+			SourceID: src1.ID, RelPath: "Software/AllData 10.53/DM01Q313.iso.7z", Filename: "DM01Q313.iso.7z",
+			Ext: "7z", SizeBytes: 5000000000, MtimeNS: 10, MagicMime: "application/x-7z-compressed",
+		},
+		{
+			SourceID: src1.ID, RelPath: "dev/alldata_tool.py", Filename: "alldata_tool.py",
+			Ext: "py", SizeBytes: 4096, MtimeNS: 11, MagicMime: "text/plain", ExtractedText: "helper script",
+		},
+		{
+			SourceID: src2.ID, RelPath: "node_modules/pkg/socket.js", Filename: "socket.js",
+			Ext: "js", SizeBytes: 8000, MtimeNS: 12, MagicMime: "text/plain",
+			ExtractedText: "var alldata = 1; alldata += 2; alldata += 3; return alldata;",
+		},
+		{
+			SourceID: src2.ID, RelPath: "docs/huge.txt", Filename: "huge.txt",
+			Ext: "txt", SizeBytes: 30000, MtimeNS: 13, MagicMime: "text/plain",
+			ExtractedText: longText,
+		},
+		{
+			SourceID: src1.ID, RelPath: "pics/logo.png", Filename: "logo.png",
+			Ext: "png", SizeBytes: 12000, MtimeNS: 14, MagicMime: "image/png",
+		},
+	}
+	if err := store.UpsertFilesBatch(ctx, recs); err != nil {
+		t.Fatal(err)
+	}
+
+	// Weighted bm25 puts filename and path hits ahead of repeated body-only hits.
+	hits, err := store.SearchFilesWithOptions(ctx, SearchOptions{Query: "alldata", Limit: 10})
+	if err != nil || len(hits) != 4 {
+		t.Fatalf("weighted search: got %d err=%v", len(hits), err)
+	}
+	if hits[0].Filename != "alldata_tool.py" {
+		t.Fatalf("expected filename match first, got %q", hits[0].RelPath)
+	}
+	if hits[1].RelPath != "Software/AllData 10.53/DM01Q313.iso.7z" {
+		t.Fatalf("expected path match second, got %q", hits[1].RelPath)
+	}
+
+	// Snippet truncates 30KB+ extracted_text dramatically while keeping the match term.
+	for _, h := range hits {
+		if h.Filename == "huge.txt" {
+			if len(h.ExtractedText) >= 2000 {
+				t.Fatalf("expected compact snippet, got %d bytes", len(h.ExtractedText))
+			}
+			if !containsFold(h.ExtractedText, "alldata") {
+				t.Fatalf("snippet missing matched term: %q", h.ExtractedText)
+			}
+		}
+	}
+
+	// Scope "name" excludes body-only matches.
+	nameHits, err := store.SearchFilesWithOptions(ctx, SearchOptions{Query: "alldata", Scope: "name", Limit: 10})
+	if err != nil || len(nameHits) != 2 {
+		t.Fatalf("scope=name: got %d (%+v) err=%v", len(nameHits), nameHits, err)
+	}
+
+	// Category, ext, source, min_size, offset, and filter-only browse.
+	archiveHits, err := store.SearchFilesWithOptions(ctx, SearchOptions{Query: "alldata", Mime: "archive", Limit: 10})
+	if err != nil || len(archiveHits) != 1 || archiveHits[0].Ext != "7z" {
+		t.Fatalf("mime=archive: %+v err=%v", archiveHits, err)
+	}
+	minSize := int64(10000)
+	browseHits, err := store.SearchFilesWithOptions(ctx, SearchOptions{SourceID: src1.ID, MinSize: &minSize, Limit: 10})
+	if err != nil || len(browseHits) != 2 || browseHits[0].Ext != "7z" {
+		t.Fatalf("filter-only browse: %+v err=%v", browseHits, err)
+	}
+	page2, err := store.SearchFilesWithOptions(ctx, SearchOptions{SourceID: src1.ID, MinSize: &minSize, Limit: 1, Offset: 1})
+	if err != nil || len(page2) != 1 || page2[0].Filename != "logo.png" {
+		t.Fatalf("offset browse: %+v err=%v", page2, err)
+	}
+	imgHits, err := store.SearchFilesWithOptions(ctx, SearchOptions{Mime: "image/", Limit: 10})
+	if err != nil || len(imgHits) != 1 || imgHits[0].Filename != "logo.png" {
+		t.Fatalf("mime prefix: %+v err=%v", imgHits, err)
+	}
+	extHits, err := store.SearchFilesWithOptions(ctx, SearchOptions{Ext: ".PY", Limit: 10})
+	if err != nil || len(extHits) != 1 || extHits[0].Filename != "alldata_tool.py" {
+		t.Fatalf("ext filter: %+v err=%v", extHits, err)
+	}
+}
+
+func containsFold(s, sub string) bool {
+	return len(s) >= len(sub) && func() bool {
+		for i := 0; i <= len(s)-len(sub); i++ {
+			match := true
+			for j := 0; j < len(sub); j++ {
+				a, b := s[i+j], sub[j]
+				if a >= 'A' && a <= 'Z' {
+					a += 'a' - 'A'
+				}
+				if b >= 'A' && b <= 'Z' {
+					b += 'a' - 'A'
+				}
+				if a != b {
+					match = false
+					break
+				}
+			}
+			if match {
+				return true
+			}
+		}
+		return false
+	}()
+}

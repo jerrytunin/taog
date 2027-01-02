@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +12,6 @@ import (
 	"github.com/jerrytunin/taog/internal/scanner"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jerrytunin/taog/internal/config"
@@ -24,7 +24,9 @@ const serviceVersion = "0.1.0-alpha"
 type Server struct {
 	remediator *remediate.Engine
 	hub        *EventHub
-	scans      sync.Map
+	jobs       *JobManager
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 	scanner    scanner.Scanner
 	exact      *dedup.ExactEngine
 	folders    *dedup.FolderEngine
@@ -42,9 +44,21 @@ type Server struct {
 // NewServer constructs an HTTP handler wired to the provided Config and Store.
 func NewServer(cfg config.Config, store *db.Store) *Server {
 	scrubber := health.NewScrubber(store, cfg.ScanConcurrency)
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	sc := scanner.NewDefaultEngine(store, cfg.ThumbDir, cfg.ScanConcurrency)
+	if len(cfg.ExcludeDirs) > 0 {
+		sc = scanner.NewEngine(store,
+			scanner.WithExtractor(scanner.NewContentExtractor(nil)),
+			scanner.WithPreviewer(scanner.NewMediaPreviewer(nil)),
+			scanner.WithThumbDir(cfg.ThumbDir),
+			scanner.WithDefaultConcurrency(cfg.ScanConcurrency),
+			scanner.WithExcludePatterns(cfg.ExcludeDirs),
+		)
+	}
 	s := &Server{
-		cfg: cfg, hub: NewEventHub(), scanner: scanner.NewDefaultEngine(store, cfg.ThumbDir, cfg.ScanConcurrency),
-		exact: dedup.NewExactEngine(store, cfg.ScanConcurrency), folders: dedup.NewFolderEngine(store),
+		cfg: cfg, hub: NewEventHub(), jobs: NewJobManager(), baseCtx: baseCtx, baseCancel: baseCancel,
+		scanner: sc,
+		exact:   dedup.NewExactEngine(store, cfg.ScanConcurrency), folders: dedup.NewFolderEngine(store),
 		media:    dedup.NewPerceptualEngine(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
 		scrubber: scrubber, inspector: health.NewInspector(store, &scanner.OSCmdRunner{}, cfg.ScanConcurrency),
 		remediator: remediate.NewEngine(store, scrubber, cfg.QuarantineDir),
@@ -54,6 +68,12 @@ func NewServer(cfg config.Config, store *db.Store) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// Shutdown cancels running background jobs and waits up to timeout for them to stop.
+func (s *Server) Shutdown(timeout time.Duration) error {
+	s.baseCancel()
+	return s.jobs.Shutdown(timeout)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
